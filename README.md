@@ -33,6 +33,18 @@ Mtro. Rafael de la Rosa Flores
 - No técnico, sino que explique cómo funciona el programa
 - Debe explicar con nuestras palabras el código o algoritmo que hicimos
 
+### Reportes por programa
+
+| Programa | Tema | Reporte |
+|----------|------|---------|
+| 1 | Lista ligada de procesos actualizada durante la ejecución | [Abrir](reports/programa-1/REPORT.md) |
+| 2 | Buffer máximo, binarios del disco y visualización ASCII | [Abrir](reports/programa-2/REPORT.md) |
+| 3 | Administración de memoria, paginación y carga real de binarios | [Abrir](reports/programa-3/REPORT.md) |
+| 4 | Análisis de `/proc/[pid]/maps` y `statm` | [Abrir](reports/programa-4/REPORT.md) |
+| 5 | Lectura completa de ext4: superbloque, GDT 64 bits y directorio raíz | [Abrir](reports/programa-5/REPORT.md) |
+| 6 | Buffer máximo, páginas, bloques y verificación en `/proc/PID` | [Abrir](reports/programa-6/REPORT.md) |
+| 7 | Estadísticos secuenciales con 130 millones de edades | [Abrir](reports/programa-7/REPORT.md) |
+
 ## Administración de la memoria
 
 Administrador de la memoria
@@ -108,3 +120,7 @@ Ahora hay que leer el superbloque.
 > _"Realizar un programa que lea y muestre el contenido del superbloque"._
 
 > _"Realizar un programa que lea y muestre el contenido del directorio `root` sin usar `opendir()` ni `readdir()`"_
+
+### RPC
+### RPCGEN
+En la sintaxis de un archivo `.x`, los llamados a procedimientos remotos sólo aceptan un parámetro, por lo que es común definir estructuras al principio de los archivos para empaquetar múltiples variables como un solo parámetro.
