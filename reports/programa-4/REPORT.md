@@ -819,7 +819,7 @@ flowchart TD
     M --> N{"f != NULL"}
     N -->|"Sí"| O["fgets(nombre, f)"]
     O --> P["fclose(f)"]
-    N -->|"No"| Q["nombre = '?'"]
+    N -->|"No"| Q["nombre = valor por defecto"]
     P --> R["printf('%-8s %s', PID, nombre)"]
     Q --> R
     R --> G
@@ -899,8 +899,8 @@ gcc -O2 -Wall -Wextra -o program-4 program-4.c
 
 **Analisis de cada linea:**
 
-1. **r--p** = solo lectura, privado. Es el segmento de codigo ejecutable (text) mapeado como solo-lectura.
-2. **r-xp** = lectura + ejecucion, privado. Es el codigo maquina ejecutable.
+1. **r--p** = solo lectura, privado. Cabeceras/datos de solo lectura (ELF headers/rodata) del binario, no codigo ejecutable.
+2. **r-xp** = lectura + ejecucion, privado. Es el segmento de codigo ejecutable (text): el codigo maquina del programa.
 3. **r--p** = solo lectura. Datos de inicializacion (constantes).
 4. **r--p** = solo lectura. Secciones adicionales del ELF.
 5. **rw-p** = lectura + escritura. Variables globales inicializadas (data segment).
