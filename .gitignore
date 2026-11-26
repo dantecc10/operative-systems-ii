@@ -1,0 +1,5 @@
+*.o
+*.gch
+core
+rpc-practice/suma_client
+rpc-practice/suma_server
