@@ -19,6 +19,7 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 | `program-5` | Lectura completa de ext4 | Completo (superbloque, GDT 64BIT, bitmaps, inodos y root) |
 | `program-6` | Buffer máximo + páginas + bloques + `/proc/PID` | Completo |
 | `program-7` | Estadísticos secuenciales con 130 millones de edades | Completo (secuencial) |
+| `program-8` | Estadísticos paralelos con hilos y comparación | Completo (10.32x en 16 hilos) |
 
 ## PARCIAL #1 — Gestión de memoria
 
@@ -113,17 +114,16 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 
 ### Requisito 7.1.2: versión paralela y comparación de tiempos
 
-- **Estado:** Faltante.
-- **Qué pide:** el mismo cálculo usando hilos, dividiendo el trabajo entre núcleos, mostrando el tiempo de cada núcleo/hilo y comparando contra la versión secuencial.
-- **Estrategia mínima:**
-  1. Reutilizar la generación de datos del programa secuencial.
-  2. Crear un hilo por estadístico o dividir los datos entre hilos por núcleo.
-  3. Medir tiempo por hilo con `clock_gettime`.
-  4. Unir resultados con `pthread_join`.
-  5. Mostrar tiempos por hilo, tiempo total y comparación contra el secuencial.
-- **Programa sugerido:** `program-8`.
+- **Estado:** Completo.
+- **Cubierto por:** `program-8.c` (454 líneas, 20 funciones propias).
+- **Qué hace:**
+  - Genera las mismas 130 000 000 edades y calcula promedio, moda, varianza y mediana dos veces: secuencial y paralela.
+  - Divide el arreglo en rangos contiguos entre los hilos (por defecto los 16 núcleos disponibles; se puede indicar `[cantidad] [hilos]`).
+  - Cada hilo calcula sumas e histogramas parciales de 101 contadores para cada fase; el padre reduce los resultados (`pthread_join`).
+  - Mide el tiempo de cada hilo por fase con `clock_gettime(CLOCK_MONOTONIC)` y muestra una tabla de tiempos por hilo.
+  - Muestra resultados, tiempo secuencial, tiempo paralelo, aceleración y una verificación de que ambos resultados coinciden.
+- **Resultado real:** secuencial `1.4468 s`, paralelo `0.1402 s`, aceleración `10.32x`, resultados idénticos.
 - **Criterio de aceptación:** se reportan tiempos por hilo y total, y una comparación explícita con la versión secuencial.
-- **Riesgos:** la moda y la mediana paralelas requieren reducción de histogramas; documentar si se divide por rangos de datos o por estadístico.
 
 ## Orden de ataque recomendado
 
@@ -132,7 +132,7 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 3. `program-5`: requisitos 5 y 6 completos (superbloque, GDT 64BIT, direcciones, todos los extents y bloques del directorio). **Completado.**
 4. `program-6`: integración buffer + páginas + `/proc/PID` (requisito 4). **Completado.**
 5. `program-7`: estadísticos secuenciales (requisito 7). **Completado.**
-6. `program-8`: estadísticos paralelos y comparación (requisito 7.1.2). **Pendiente.**
+6. `program-8`: estadísticos paralelos y comparación (requisito 7.1.2). **Completado.**
 
 ## Checklist por programa nuevo
 

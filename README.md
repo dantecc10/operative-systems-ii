@@ -44,6 +44,7 @@ Mtro. Rafael de la Rosa Flores
 | 5 | Lectura completa de ext4: superbloque, GDT 64 bits y directorio raíz | [Abrir](reports/programa-5/REPORT.md) |
 | 6 | Buffer máximo, páginas, bloques y verificación en `/proc/PID` | [Abrir](reports/programa-6/REPORT.md) |
 | 7 | Estadísticos secuenciales con 130 millones de edades | [Abrir](reports/programa-7/REPORT.md) |
+| 8 | Estadísticos paralelos con hilos y comparación de tiempos | [Abrir](reports/programa-8/REPORT.md) |
 
 ## Administración de la memoria
 
