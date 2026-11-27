@@ -255,25 +255,39 @@ void listar_procesos(void) {
     printf("Total: %d procesos\n", count);
 }
 
+/* Analiza los mapas y estadisticas del propio proceso (getpid) */
+static void analizar_proceso_actual(void) {
+    char pid_str[16];
+
+    snprintf(pid_str, sizeof(pid_str), "%ld", (long)getpid());
+    printf("[+] PID de este proceso: %s\n", pid_str);
+    mostrar_info_proceso(pid_str);
+    analizar_mapa_memoria(pid_str);
+}
+
 /* Uso del programa */
 void uso(const char *prog) {
     fprintf(stderr,
-        "Uso: %s <opcion> [PID]\n\n"
+        "Uso: %s [opcion] [PID]\n\n"
+        "Sin opcion: analiza su propio PID (comportamiento por defecto).\n\n"
         "Opciones:\n"
         "  1 <PID>   Analizar mapa de memoria de un proceso\n"
         "  2         Listar procesos activos\n"
         "  3         Mostrar ayuda\n"
+        "  4         Analizar este proceso (usar su propio PID)\n"
         "\n"
         "Ejemplo:\n"
-        "  %s 1 1234    # Analizar proceso PID 1234\n"
-        "  %s 2         # Ver todos los procesos\n",
-        prog, prog, prog);
+        "  %s              # Analizar el PID de este programa\n"
+        "  %s 1 1234       # Analizar proceso PID 1234\n"
+        "  %s 2            # Ver todos los procesos\n"
+        "  %s 4            # Analizar el PID de este programa\n",
+        prog, prog, prog, prog, prog);
 }
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        uso(argv[0]);
-        return 1;
+        analizar_proceso_actual();
+        return 0;
     }
 
     switch (atoi(argv[1])) {
@@ -296,6 +310,10 @@ int main(int argc, char **argv) {
 
         case 3:
             uso(argv[0]);
+            break;
+
+        case 4:
+            analizar_proceso_actual();
             break;
 
         default:

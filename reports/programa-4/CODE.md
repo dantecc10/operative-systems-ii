@@ -262,56 +262,74 @@ El código mostrado es copia exacta de `programs/program-4.c`.
  255 |     printf("Total: %d procesos\n", count);
  256 | }
  257 | 
- 258 | /* Uso del programa */
- 259 | void uso(const char *prog) {
- 260 |     fprintf(stderr,
- 261 |         "Uso: %s <opcion> [PID]\n\n"
- 262 |         "Opciones:\n"
- 263 |         "  1 <PID>   Analizar mapa de memoria de un proceso\n"
- 264 |         "  2         Listar procesos activos\n"
- 265 |         "  3         Mostrar ayuda\n"
- 266 |         "\n"
- 267 |         "Ejemplo:\n"
- 268 |         "  %s 1 1234    # Analizar proceso PID 1234\n"
- 269 |         "  %s 2         # Ver todos los procesos\n",
- 270 |         prog, prog, prog);
- 271 | }
- 272 | 
- 273 | int main(int argc, char **argv) {
- 274 |     if (argc < 2) {
- 275 |         uso(argv[0]);
- 276 |         return 1;
- 277 |     }
- 278 | 
- 279 |     switch (atoi(argv[1])) {
- 280 |         case 1:
- 281 |             if (argc < 3) {
- 282 |                 printf("[!] Falta el PID. Use: %s 1 <PID>\n", argv[0]);
- 283 |                 return 1;
- 284 |             }
- 285 |             if (!es_numero(argv[2])) {
- 286 |                 printf("[!] PID invalido: %s\n", argv[2]);
- 287 |                 return 1;
- 288 |             }
- 289 |             mostrar_info_proceso(argv[2]);
- 290 |             analizar_mapa_memoria(argv[2]);
- 291 |             break;
+ 258 | /* Analiza los mapas y estadisticas del propio proceso (getpid) */
+ 259 | static void analizar_proceso_actual(void) {
+ 260 |     char pid_str[16];
+ 261 | 
+ 262 |     snprintf(pid_str, sizeof(pid_str), "%ld", (long)getpid());
+ 263 |     printf("[+] PID de este proceso: %s\n", pid_str);
+ 264 |     mostrar_info_proceso(pid_str);
+ 265 |     analizar_mapa_memoria(pid_str);
+ 266 | }
+ 267 | 
+ 268 | /* Uso del programa */
+ 269 | void uso(const char *prog) {
+ 270 |     fprintf(stderr,
+ 271 |         "Uso: %s [opcion] [PID]\n\n"
+ 272 |         "Sin opcion: analiza su propio PID (comportamiento por defecto).\n\n"
+ 273 |         "Opciones:\n"
+ 274 |         "  1 <PID>   Analizar mapa de memoria de un proceso\n"
+ 275 |         "  2         Listar procesos activos\n"
+ 276 |         "  3         Mostrar ayuda\n"
+ 277 |         "  4         Analizar este proceso (usar su propio PID)\n"
+ 278 |         "\n"
+ 279 |         "Ejemplo:\n"
+ 280 |         "  %s              # Analizar el PID de este programa\n"
+ 281 |         "  %s 1 1234       # Analizar proceso PID 1234\n"
+ 282 |         "  %s 2            # Ver todos los procesos\n"
+ 283 |         "  %s 4            # Analizar el PID de este programa\n",
+ 284 |         prog, prog, prog, prog, prog);
+ 285 | }
+ 286 | 
+ 287 | int main(int argc, char **argv) {
+ 288 |     if (argc < 2) {
+ 289 |         analizar_proceso_actual();
+ 290 |         return 0;
+ 291 |     }
  292 | 
- 293 |         case 2:
- 294 |             listar_procesos();
- 295 |             break;
- 296 | 
- 297 |         case 3:
- 298 |             uso(argv[0]);
- 299 |             break;
- 300 | 
- 301 |         default:
- 302 |             uso(argv[0]);
- 303 |             return 1;
- 304 |     }
- 305 | 
- 306 |     return 0;
- 307 | }
+ 293 |     switch (atoi(argv[1])) {
+ 294 |         case 1:
+ 295 |             if (argc < 3) {
+ 296 |                 printf("[!] Falta el PID. Use: %s 1 <PID>\n", argv[0]);
+ 297 |                 return 1;
+ 298 |             }
+ 299 |             if (!es_numero(argv[2])) {
+ 300 |                 printf("[!] PID invalido: %s\n", argv[2]);
+ 301 |                 return 1;
+ 302 |             }
+ 303 |             mostrar_info_proceso(argv[2]);
+ 304 |             analizar_mapa_memoria(argv[2]);
+ 305 |             break;
+ 306 | 
+ 307 |         case 2:
+ 308 |             listar_procesos();
+ 309 |             break;
+ 310 | 
+ 311 |         case 3:
+ 312 |             uso(argv[0]);
+ 313 |             break;
+ 314 | 
+ 315 |         case 4:
+ 316 |             analizar_proceso_actual();
+ 317 |             break;
+ 318 | 
+ 319 |         default:
+ 320 |             uso(argv[0]);
+ 321 |             return 1;
+ 322 |     }
+ 323 | 
+ 324 |     return 0;
+ 325 | }
 ```
 
 ## 2. Funciones propias
@@ -322,7 +340,7 @@ El código mostrado es copia exacta de `programs/program-4.c`.
 - **Propósito:** comprobar que una cadena no esté vacía y que todos sus caracteres sean dígitos decimales.
 - **Parámetros:** `const char *s` — cadena a validar.
 - **Valor de retorno:** `int` — `1` si la cadena es no vacía y solo contiene dígitos; `0` en caso contrario.
-- **Papel concreto en el programa:** valida el PID introducido por el usuario en `main()` (línea 285) y filtra en `listar_procesos()` (línea 235) las entradas de `/proc` para quedarse únicamente con los directorios cuyo nombre es numérico.
+- **Papel concreto en el programa:** valida el PID introducido por el usuario en `main()` (línea 299) y filtra en `listar_procesos()` (línea 235) las entradas de `/proc` para quedarse únicamente con los directorios cuyo nombre es numérico.
 
 #### `formato_tamano()`
 
@@ -356,21 +374,29 @@ El código mostrado es copia exacta de `programs/program-4.c`.
 - **Valor de retorno:** `void` — no devuelve valor; imprime el listado y el total de procesos.
 - **Papel concreto en el programa:** implementa la opción 2. Usa `opendir()`/`readdir()` para recorrer `/proc`, descarta entradas no numéricas con `es_numero()`, obtiene el nombre de `/proc/[pid]/comm` y cierra el directorio con `closedir()` antes de mostrar el total.
 
-#### `uso()`
+#### `analizar_proceso_actual()`
 
 - **Línea de inicio:** 259
-- **Propósito:** imprimir por la salida de error estándar el mensaje de uso del programa con las tres opciones disponibles y ejemplos de invocación.
+- **Propósito:** analizar el mapa de memoria y las estadísticas del propio proceso, usando su PID real obtenido con `getpid()`, sin depender de que el usuario proporcione un PID externo.
+- **Parámetros:** `void` — no recibe parámetros.
+- **Valor de retorno:** `void` — no devuelve valor; imprime por salida estándar.
+- **Papel concreto en el programa:** implementa el modo por defecto (sin argumentos, desde `main()` línea 289) y la opción 4 (línea 316). Convierte el PID a cadena con `snprintf()` (línea 262), imprime `[+] PID de este proceso: ...` (línea 263) y reutiliza `mostrar_info_proceso()` y `analizar_mapa_memoria()` (líneas 264-265) sobre ese PID.
+
+#### `uso()`
+
+- **Línea de inicio:** 269
+- **Propósito:** imprimir por la salida de error estándar el mensaje de uso del programa con las cuatro opciones disponibles, la nota sobre el comportamiento por defecto (analizar el propio PID) y ejemplos de invocación.
 - **Parámetros:** `const char *prog` — nombre del ejecutable, insertado en los ejemplos.
 - **Valor de retorno:** `void` — no devuelve valor.
-- **Papel concreto en el programa:** se invoca cuando se omiten argumentos (línea 275), cuando el usuario pide ayuda con la opción 3 (línea 298) y ante una opción no reconocida (línea 302), acompañándola en este último caso de un código de salida de error.
+- **Papel concreto en el programa:** se invoca cuando el usuario pide ayuda con la opción 3 (línea 312) y ante una opción no reconocida (línea 320), acompañándola en este último caso de un código de salida de error (línea 321). Ya no se llama al omitir argumentos: en ese caso `main()` llama directamente a `analizar_proceso_actual()`.
 
 #### `main()`
 
-- **Línea de inicio:** 273
-- **Propósito:** punto de entrada del programa; valida el número de argumentos, interpreta la opción y coordina la ejecución de las distintas funciones.
+- **Línea de inicio:** 287
+- **Propósito:** punto de entrada del programa; comprueba los argumentos, interpreta la opción y coordina la ejecución de las distintas funciones.
 - **Parámetros:** `int argc` — número de argumentos; `char **argv` — vector de argumentos.
-- **Valor de retorno:** `int` — `0` cuando la operación termina correctamente y `1` cuando faltan argumentos, el PID no es válido o la opción no existe.
-- **Papel concreto en el programa:** convierte la opción con `atoi()` y despacha: opción 1 valida el PID y llama a `mostrar_info_proceso()` y `analizar_mapa_memoria()`; opción 2 llama a `listar_procesos()`; opción 3 y el caso por defecto llaman a `uso()`.
+- **Valor de retorno:** `int` — `0` cuando la operación termina correctamente (incluidos el modo por defecto y la opción 4) y `1` cuando el PID no es válido o la opción no existe.
+- **Papel concreto en el programa:** si no hay argumentos (`argc < 2`, línea 288) llama a `analizar_proceso_actual()` y retorna 0. Convierte la opción con `atoi()` (línea 293) y despacha: opción 1 valida el PID y llama a `mostrar_info_proceso()` y `analizar_mapa_memoria()`; opción 2 llama a `listar_procesos()`; opción 3 llama a `uso()`; opción 4 llama a `analizar_proceso_actual()`; el caso por defecto llama a `uso()` y retorna 1.
 
 ## 3. Funciones del sistema
 
@@ -381,6 +407,14 @@ El código mostrado es copia exacta de `programs/program-4.c`.
 - **Parámetros:** `int name` — identificador de la propiedad solicitada, aquí `_SC_PAGESIZE`.
 - **Valor de retorno:** `long` — el tamaño de página en bytes, o `-1` si la consulta falla.
 - **Uso concreto en este programa:** se llama en las líneas 49 y 96 para obtener el tamaño de página; si el resultado es menor que 1 se aplica el valor por defecto de 4096 bytes.
+
+#### `getpid()`
+
+- **Cabecera requerida:** `<unistd.h>`.
+- **Propósito:** devolver el identificador de proceso (PID) del proceso que realiza la llamada.
+- **Parámetros:** `void` — no recibe parámetros.
+- **Valor de retorno:** `pid_t` — el PID del proceso actual (aquí se convierte a `long` para poder formatearlo).
+- **Uso concreto en este programa:** se llama en la línea 262, dentro de `analizar_proceso_actual()`, para obtener el PID del propio programa y convertirlo a cadena con `snprintf()`; es la base del modo por defecto (sin argumentos) y de la opción 4.
 
 #### `opendir()`
 
@@ -444,7 +478,7 @@ El código mostrado es copia exacta de `programs/program-4.c`.
 - **Propósito:** escribir una cadena formateada en un buffer con un límite de tamaño, evitando desbordamientos.
 - **Parámetros:** `char *str` — buffer destino; `size_t size` — tamaño máximo incluido el `'\0'` final; `const char *format` — formato; argumentos adicionales según el formato.
 - **Valor de retorno:** `int` — número de caracteres que se habrían escrito si el buffer fuera suficiente (sin contar el `'\0'`).
-- **Uso concreto en este programa:** compone los tamaños legibles en `formato_tamano()` (líneas 32, 34, 36 y 38) y construye las rutas `/proc/[pid]/statm`, `/proc/[pid]/status`, `/proc/[pid]/maps` y `/proc/[pid]/comm` (líneas 53, 70, 99 y 239).
+- **Uso concreto en este programa:** compone los tamaños legibles en `formato_tamano()` (líneas 32, 34, 36 y 38), construye las rutas `/proc/[pid]/statm`, `/proc/[pid]/status`, `/proc/[pid]/maps` y `/proc/[pid]/comm` (líneas 53, 70, 99 y 239) y convierte a cadena el PID del propio proceso devuelto por `getpid()` en `analizar_proceso_actual()` (línea 262).
 
 #### `printf()`
 
@@ -452,7 +486,7 @@ El código mostrado es copia exacta de `programs/program-4.c`.
 - **Propósito:** escribir una cadena formateada en la salida estándar.
 - **Parámetros:** `const char *format` — cadena de formato (en este programa incluye códigos de color ANSI); argumentos adicionales según el formato.
 - **Valor de retorno:** `int` — número de caracteres escritos, o un valor negativo si ocurre un error de salida.
-- **Uso concreto en este programa:** muestra los encabezados y las filas del mapa de memoria, el resumen y los permisos acumulados, la información del proceso, el listado de procesos y los mensajes de error de las opciones 1 y 2.
+- **Uso concreto en este programa:** muestra los encabezados y las filas del mapa de memoria, el resumen y los permisos acumulados, la información del proceso, el listado de procesos, los mensajes de error de las opciones 1 y 2 y el mensaje `[+] PID de este proceso` de `analizar_proceso_actual()` (línea 263).
 
 #### `fprintf()`
 
@@ -460,7 +494,7 @@ El código mostrado es copia exacta de `programs/program-4.c`.
 - **Propósito:** escribir una cadena formateada en un flujo arbitrario.
 - **Parámetros:** `FILE *stream` — flujo de destino, aquí `stderr`; `const char *format` — formato; argumentos adicionales según el formato.
 - **Valor de retorno:** `int` — número de caracteres escritos, o un valor negativo si hay error.
-- **Uso concreto en este programa:** se emplea una única vez en `uso()` (línea 260) para enviar a `stderr` el mensaje de ayuda con las opciones y los ejemplos de uso.
+- **Uso concreto en este programa:** se emplea una única vez en `uso()` (línea 270) para enviar a `stderr` el mensaje de ayuda con las opciones y los ejemplos de uso.
 
 #### `strncmp()`
 
@@ -500,7 +534,7 @@ El código mostrado es copia exacta de `programs/program-4.c`.
 - **Propósito:** convertir una cadena de caracteres a su valor entero decimal.
 - **Parámetros:** `const char *nptr` — cadena a convertir, aquí `argv[1]` (la opción elegida).
 - **Valor de retorno:** `int` — el valor convertido, o `0` si no se puede realizar la conversión.
-- **Uso concreto en este programa:** en la línea 279 determina la opción del `switch` en `main()`, de modo que `"1"`, `"2"` y `"3"` seleccionan las distintas funciones del programa.
+- **Uso concreto en este programa:** en la línea 293 determina la opción del `switch` en `main()`, de modo que `"1"`, `"2"`, `"3"` y `"4"` seleccionan las distintas funciones del programa.
 
 #### `isdigit()`
 

@@ -39,7 +39,9 @@ gcc -O2 -Wall -Wextra -o program-4 program-4.c
 
 ## 5. Implementación realizada
 
-El programa completo vive en un solo archivo (`programs/program-4.c`, 307 líneas). A continuación se explica **todo el código en el mismo orden en que aparece en el archivo**: cabeceras, colores, cada función en su orden de aparición, y al final un recorrido detallado de `main()`.
+El programa completo vive en un solo archivo (`programs/program-4.c`, 325 líneas). A continuación se explica **todo el código en el mismo orden en que aparece en el archivo**: cabeceras, colores, cada función en su orden de aparición, y al final un recorrido detallado de `main()`.
+
+Además de analizar PIDs externos con `./program-4 1 <PID>`, el programa incluye un modo por defecto: si se ejecuta sin argumentos analiza **su propio PID** con `analizar_proceso_actual()`; la opción 4 hace exactamente lo mismo. Las opciones 1, 2 y 3 conservan su comportamiento original.
 
 A diferencia de los programas anteriores, este **no define estructuras de datos propias**: el sistema operativo ya tiene todas las estructuras necesarias en `/proc`. Nosotros solo leemos y formateamos lo que el kernel ya calculó, con `fopen`/`fgets`/`sscanf`.
 
@@ -59,7 +61,7 @@ A diferencia de los programas anteriores, este **no define estructuras de datos 
 - **`<string.h>`** — Manipulación de cadenas (`strncmp`, `strstr`, `strcspn`). Busca el prefijo `Name:` en `status`, clasifica regiones por subcadena (`[heap]`, `.so`) y corta saltos de línea.
 - **`<dirent.h>`** — Manejo de directorios (`DIR`, `struct dirent`, `opendir`, `readdir`, `closedir`). Recorre `/proc` para listar procesos.
 - **`<ctype.h>`** — Clasificación de caracteres (`isdigit`). Filtra las entradas numéricas de `/proc` (PIDs) y valida el PID ingresado por el usuario.
-- **`<unistd.h>`** — Funciones POSIX (`sysconf`). Obtiene el tamaño de página del sistema.
+- **`<unistd.h>`** — Funciones POSIX (`sysconf`, `getpid`). Obtiene el tamaño de página del sistema y el PID del propio proceso (modo por defecto y opción 4).
 
 ### 5.2 Colores ANSI (líneas 8–16)
 
@@ -478,34 +480,56 @@ Al terminar cierra el directorio y muestra el total de procesos.
 
 **Por qué `/proc/[pid]/comm` y no `/proc/[pid]/status`?** Porque `comm` es más rápido: contiene solo el nombre en una línea. `status` tiene mucha más información que no necesitamos para el listado.
 
-### 5.8 Función `uso` (líneas 259–271)
+### 5.8 Función `analizar_proceso_actual` (líneas 259–266)
+
+```c
+/* Analiza los mapas y estadisticas del propio proceso (getpid) */
+static void analizar_proceso_actual(void) {
+    char pid_str[16];
+
+    snprintf(pid_str, sizeof(pid_str), "%ld", (long)getpid());
+    printf("[+] PID de este proceso: %s\n", pid_str);
+    mostrar_info_proceso(pid_str);
+    analizar_mapa_memoria(pid_str);
+}
+```
+
+Esta función propia es `static`, por lo que solo se utiliza dentro de este archivo. No recibe parámetros y devuelve `void`. Es el destino de dos caminos de `main()`: **no pasar ningún argumento** (modo por defecto, `argc < 2`) y **elegir la opción 4**. En ambos casos se analiza el PID del propio programa, no el de un proceso externo.
+
+Primero llama a `getpid()` para obtener el PID real del proceso en ejecución y usa `snprintf()` para convertirlo a una cadena en `pid_str` (buffer de 16 bytes, suficiente para cualquier PID). Después imprime `[+] PID de este proceso: <PID>` y reutiliza `mostrar_info_proceso()` y `analizar_mapa_memoria()` con esa misma cadena. Gracias a eso, el análisis del propio proceso es idéntico al de un PID externo: mismas estadísticas de `statm`, mismo nombre de `status` y mismo mapa de `maps`.
+
+### 5.9 Función `uso` (líneas 269–285)
 
 ```c
 /* Uso del programa */
 void uso(const char *prog) {
     fprintf(stderr,
-        "Uso: %s <opcion> [PID]\n\n"
+        "Uso: %s [opcion] [PID]\n\n"
+        "Sin opcion: analiza su propio PID (comportamiento por defecto).\n\n"
         "Opciones:\n"
         "  1 <PID>   Analizar mapa de memoria de un proceso\n"
         "  2         Listar procesos activos\n"
         "  3         Mostrar ayuda\n"
+        "  4         Analizar este proceso (usar su propio PID)\n"
         "\n"
         "Ejemplo:\n"
-        "  %s 1 1234    # Analizar proceso PID 1234\n"
-        "  %s 2         # Ver todos los procesos\n",
-        prog, prog, prog);
+        "  %s              # Analizar el PID de este programa\n"
+        "  %s 1 1234       # Analizar proceso PID 1234\n"
+        "  %s 2            # Ver todos los procesos\n"
+        "  %s 4            # Analizar el PID de este programa\n",
+        prog, prog, prog, prog, prog);
 }
 ```
 
-Imprime la ayuda en `stderr` con las tres opciones y ejemplos. Se llama cuando no se pasó argumento, cuando falta el PID, cuando el PID no es numérico, o cuando la opción no es 1–3.
+Imprime la ayuda en `stderr` con **cuatro** opciones (1 a 4), una nota que indica que sin opción se analiza el propio PID y ejemplos de invocación. Se llama cuando el usuario pide ayuda con la opción 3 y cuando la opción no es reconocida (en este último caso `main()` termina con código 1). Ya no se invoca al omitir argumentos: en ese caso se analiza el propio PID directamente.
 
-### 5.9 Función `main` — recorrido completo (líneas 273–307)
+### 5.10 Función `main` — recorrido completo (líneas 287–325)
 
 ```c
 int main(int argc, char **argv) {
     if (argc < 2) {
-        uso(argv[0]);
-        return 1;
+        analizar_proceso_actual();
+        return 0;
     }
 
     switch (atoi(argv[1])) {
@@ -530,6 +554,10 @@ int main(int argc, char **argv) {
             uso(argv[0]);
             break;
 
+        case 4:
+            analizar_proceso_actual();
+            break;
+
         default:
             uso(argv[0]);
             return 1;
@@ -541,24 +569,24 @@ int main(int argc, char **argv) {
 
 Recorrido:
 
-1. **Validación de argumentos**: si no hay `argv[1]`, se muestra la ayuda y se retorna 1.
-2. **`switch` sobre `atoi(argv[1])`** con tres modos:
-   - **`1 <PID>`** — modo de análisis:
-     - Verifica que `argv[2]` exista (`argc < 3`); si falta, imprime cómo usarlo y retorna 1.
-     - Valida que el PID sea puramente numérico con `es_numero(argv[2])`; si no lo es, imprime el error y retorna 1.
-     - Llama a `mostrar_info_proceso` (statm + status) y luego a `analizar_mapa_memoria` (el mapa completo).
+1. **Sin argumentos** (`argc < 2`, líneas 288–291): llama a `analizar_proceso_actual()` y retorna `0`. Esta es la nueva forma por defecto; antes se mostraba la ayuda y se retornaba `1`.
+2. **`switch` sobre `atoi(argv[1])`** (línea 293) con cuatro modos:
+   - **`1 <PID>`** — modo de análisis externo: verifica que `argv[2]` exista (`argc < 3`, línea 295), valida que sea numérico con `es_numero()` (línea 299) y llama a `mostrar_info_proceso()` y `analizar_mapa_memoria()` (líneas 303–304).
    - **`2`** — `listar_procesos()`: lista todos los PIDs activos.
    - **`3`** — `uso(argv[0])`: muestra la ayuda.
-   - **`default`** — ayuda y retorno 1.
-3. **`return 0`** — salida limpia.
+   - **`4`** — `analizar_proceso_actual()`: mismo análisis del propio PID que el modo por defecto.
+   - **`default`** — ayuda y retorno `1`.
+3. **`return 0`** (línea 324) — salida limpia tras cualquier operación correcta.
 
 ```bash
-./program-4 1 <PID>    # Analizar mapa de memoria de un proceso
-./program-4 2          # Listar procesos activos
-./program-4 3          # Mostrar ayuda
+./program-4           # Sin opcion: analizar el PID de este programa
+./program-4 4         # Igual que la linea anterior
+./program-4 1 <PID>   # Analizar mapa de memoria de un proceso externo
+./program-4 2         # Listar procesos activos
+./program-4 3         # Mostrar ayuda
 ```
 
-### 5.10 Funciones del sistema utilizadas
+### 5.11 Funciones del sistema utilizadas
 
 A continuación se describen las funciones de la biblioteca estándar y del sistema que se usan para leer `/proc`, validar PIDs y clasificar la memoria de un proceso.
 
@@ -568,6 +596,14 @@ La función `sysconf()` obtiene parámetros del sistema en tiempo de ejecución.
 - Requerimiento: incluir `<unistd.h>`.
 - Parámetros: recibe una constante como `_SC_PAGESIZE` para consultar el tamaño de página.
 - Valor de retorno: devuelve el valor configurado o `-1` si falla.
+
+#### `getpid()`
+La función `getpid()` devuelve el identificador de proceso (PID) del proceso que realiza la llamada.
+
+- Requerimiento: incluir `<unistd.h>`.
+- Parámetros: no recibe ninguno (`void`).
+- Valor de retorno: un valor de tipo `pid_t` con el PID del proceso actual.
+- Uso concreto: en `analizar_proceso_actual()` (línea 262) se convierte a `long` y luego a cadena con `snprintf` para analizar los mapas y las estadísticas del propio programa (modo por defecto y opción 4).
 
 #### `opendir()`
 La función `opendir()` abre un directorio para iterar sobre sus entradas.
@@ -624,6 +660,7 @@ La función `snprintf()` escribe una cadena formateada a un buffer con límite d
 - Requerimiento: incluir `<stdio.h>`.
 - Parámetros: buffer, tamaño del buffer, formato y argumentos.
 - Valor de retorno: devuelve el número de caracteres que se habrían escrito (sin contar `'\0'`). Evita desbordamientos de buffer.
+- Uso concreto: construye las rutas de `/proc`, formatea los tamaños legibles y convierte a cadena el PID del propio proceso devuelto por `getpid()` en `analizar_proceso_actual()` (línea 262).
 
 #### `printf()` / `fprintf()`
 Las funciones `printf()` y `fprintf()` imprimen texto formateado en `stdout` o en un flujo dado.
@@ -674,7 +711,7 @@ La función `isdigit()` comprueba si un carácter es un dígito numérico.
 - Parámetros: recibe un entero que representa el carácter a evaluar.
 - Valor de retorno: devuelve un valor distinto de cero si es un dígito, y 0 si no lo es.
 
-### 5.11 Funciones auxiliares (propias) — resumen
+### 5.12 Funciones auxiliares (propias) — resumen
 
 Las funciones definidas por el programa se describen brevemente a continuación (qué hacen, parámetros y salida).
 
@@ -703,10 +740,20 @@ Las funciones definidas por el programa se describen brevemente a continuación 
 - Parámetros: ninguno.
 - Salida: imprime la lista de procesos en `stdout`; no devuelve valor (`void`).
 
+#### `analizar_proceso_actual(void)`
+- Qué hace: obtiene su propio PID con `getpid()`, lo convierte a cadena con `snprintf`, imprime `[+] PID de este proceso` y analiza sus estadísticas y su mapa de memoria con `mostrar_info_proceso()` y `analizar_mapa_memoria()`.
+- Parámetros: ninguno.
+- Salida: imprime el análisis del propio proceso en `stdout`; no devuelve valor (`void`). Es el modo por defecto y también la opción 4.
+
 #### `uso(const char *prog)`
-- Qué hace: Imprime la ayuda y las opciones de uso del programa en `stderr`.
+- Qué hace: Imprime en `stderr` la ayuda con las cuatro opciones (1 a 4), la nota sobre el comportamiento por defecto (sin opción se analiza el propio PID) y ejemplos de uso.
 - Parámetros: `prog` — nombre del ejecutable.
-- Salida: imprime el mensaje de ayuda; no devuelve valor (`void`).
+- Salida: imprime el mensaje de ayuda; no devuelve valor (`void`). Se usa en la opción 3 y ante una opción no reconocida (con código de salida 1), pero ya no cuando se omiten argumentos.
+
+#### `main(int argc, char **argv)`
+- Qué hace: sin argumentos (`argc < 2`) llama a `analizar_proceso_actual()` y termina con `0`; con argumentos despacha las opciones 1 (PID externo validado con `es_numero`), 2 (listado), 3 (ayuda) y 4 (`analizar_proceso_actual()`), y devuelve `1` solo si falta el PID, este no es numérico o la opción no existe.
+- Parámetros: `argc` — número de argumentos; `argv` — vector de argumentos.
+- Salida: coordina las funciones anteriores; devuelve `0` en caso de éxito y `1` en caso de error.
 
 ## 6. Diagramas de flujo
 
@@ -830,8 +877,8 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["Inicio main()"] --> B{"argc < 2"}
-    B -->|"Sí"| C["uso(argv[0])"]
-    C --> D["return 1"]
+    B -->|"Sí"| C["analizar_proceso_actual()"]
+    C --> D["return 0"]
     B -->|"No"| E["atoi(argv[1])"]
     E --> F{"opcion"}
     F -->|"1"| G{"argc < 3"}
@@ -844,6 +891,7 @@ flowchart TD
     L --> M["analizar_mapa_memoria(argv[2])"]
     F -->|"2"| N["listar_procesos()"]
     F -->|"3"| O["uso(argv[0])"]
+    F -->|"4"| C
     F -->|"Otro"| P["uso(argv[0])"]
     P --> I
     M --> Q["return 0"]
@@ -857,7 +905,11 @@ flowchart TD
 cd programs
 gcc -O2 -Wall -Wextra -o program-4 program-4.c
 
-# Analizar un proceso especifico
+# Analizar el propio PID (comportamiento por defecto)
+./program-4           # Sin opcion: usa getpid() del propio programa
+./program-4 4         # Igual que la linea anterior
+
+# Analizar un proceso externo
 ./program-4 1 $$          # Analizar el proceso actual (bash)
 ./program-4 1 1           # Analizar systemd (PID 1)
 ./program-4 1 $(pgrep bash)  # Analizar bash
@@ -868,6 +920,29 @@ gcc -O2 -Wall -Wextra -o program-4 program-4.c
 # Ayuda
 ./program-4 3
 ```
+
+Salida real recortada de `./program-4` (compilado en `/tmp/opencode/p4doc` y ejecutado en este equipo; se omiten los códigos de color ANSI y las líneas intermedias del mapa):
+
+```text
+[+] PID de este proceso: 126135
+
+--- Informacion del Proceso PID 126135 ---
+Tamano de pagina del sistema: 4096 bytes (4.0 KB)
+Tamanio total: 675 paginas (2764800 bytes)
+Residente:     437 paginas (1789952 bytes)
+Proceso:       program-4
+
+--- Mapa de Memoria del Proceso PID 126135 ---
+Pagina del sistema: 4096 bytes (4.0 KB)
+
+Direccion Inicio   Direccion Fin      Tamano   Perms  Paginas    Nombre/Tipo
+---------------------------------------------------------------------------------------------------
+00005a5f1c995000-00005a5f1c996000 r--p     4.00 KB    1 ejecutable /tmp/opencode/p4doc/program-4
+00005a5f1c996000-00005a5f1c998000 r-xp     8.00 KB    2 ejecutable /tmp/opencode/p4doc/program-4
+... (salida recortada)
+```
+
+El primer número es el PID del propio ejecutable, obtenido con `getpid()`; el resto de la salida es exactamente el mismo análisis que se haría pasando ese PID como argumento con la opción 1.
 
 ## 8. Estructura de `/proc` y su importancia
 
@@ -914,6 +989,7 @@ gcc -O2 -Wall -Wextra -o program-4 program-4.c
 - Verificar el tamano o como lo divide el proceso: cumplido (columna "Tamano" y "Paginas").
 - Mostrar el proceso: cumplido (nombre, PID, tipo de cada region).
 - Listar procesos activos: cumplido (modo 2 con `opendir`/`readdir`).
+- Analizar el propio proceso sin romper el análisis externo: cumplido. Sin argumentos, `main()` llama a `analizar_proceso_actual()` (también con la opción 4): usa `getpid()` y `snprintf()` para pasar su PID a `mostrar_info_proceso()` y `analizar_mapa_memoria()`. El análisis de PIDs externos sigue intacto en la opción 1, con validación `es_numero()`.
 
 ## 10. Conceptos clave de paginación
 
@@ -954,6 +1030,10 @@ La diferencia entre páginas virtuales y residentes es clave: un proceso puede t
 ```bash
 cd programs
 gcc -O2 -Wall -Wextra -o program-4 program-4.c
+
+# Analizar el propio PID (por defecto)
+./program-4
+./program-4 4
 
 # Analizar bash
 ./program-4 1 $$
