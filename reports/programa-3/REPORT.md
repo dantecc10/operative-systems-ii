@@ -1473,6 +1473,75 @@ Una línea por función, en orden de aparición, con su número de línea y lo q
 - **`uso(const char *prog)`** (línea 956): Imprime la ayuda del programa en stderr. Retorno: `void`.
 - **`main(int argc, char **argv)`** (línea 975): Punto de entrada: valida la opcion y coordina todos los modos. Retorno: `int`: `0` en salida normal, `1` si faltan argumentos o la opcion no existe.
 
+## 6. Diagramas de flujo
+
+### 6.1 Diagrama de bloques: cómo `main()` llama a las funciones
+
+Este diagrama muestra las **llamadas entre funciones** del programa (quién invoca a quién), desde `main()` hasta las utilidades de cada modo. No es un flujo de datos, sino el grafo de apelados: cada flecha es una llamada real presente en el código.
+
+```mermaid
+flowchart TD
+    A["main()"] --> B["sistema_init()"]
+    B --> C{"opcion = atoi(argv[1])"}
+
+    C -->|"1"| M1["modo_crear()"]
+    C -->|"2"| M2["modo_liberar()"]
+    C -->|"3"| M3["modo_auto()"]
+    C -->|"4"| M4["modo_menu()"]
+    C -->|"5"| M5["modo_fork()"]
+    C -->|"otra"| U["uso()"]
+
+    M1 --> AG["agregar_proceso()"]
+    M2 --> LI["liberar_proceso()"]
+    M3 --> AG
+    M3 --> LI
+    M3 --> ME["mostrar_estado()"]
+    M4 --> AG
+    M4 --> LI
+    M4 --> ME
+    M4 --> MM["menu_mostrar_opciones()"]
+    M1 --> ME
+    M2 --> ME
+
+    AG --> BP["buscar_proceso()"]
+    AG --> AM["asignar_memoria()"]
+    LI --> BP
+    LI --> AM
+    LI --> CP["cargar_pendientes()"]
+
+    M5 --> DC["dividir_comandos()"]
+    M5 --> EB["ejecutar_binario()"]
+    M5 --> RH["reapear_hijos()"]
+    M5 --> DP["descargar_procesos()"]
+    M5 --> EC["mostrar_estado_carga()"]
+    M5 --> MV["mostrar_marco()"]
+    M5 --> TT["terminar_todos()"]
+
+    EB --> EE["es_ejecutable()"]
+    EB --> DA["duracion_aleatoria()"]
+    EB --> APR["agregar_proceso_real()"]
+    APR --> AH["ahora_segundos()"]
+    APR --> CP
+    CP --> BC["cargar_bloque_desde_archivo()"]
+    BC --> BM["buscar_marco_libre()"]
+    RH --> AH
+    RH --> BP
+    DP --> AH
+    DP --> LI
+    TT --> SL["sistema_limpiar()"]
+
+    AG --> Z["sistema_destruir()"]
+    LI --> Z
+    ME --> Z
+    EC --> Z
+    MV --> Z
+    U --> Z
+    TT --> Z
+    Z --> R["return 0"]
+```
+
+Lectura rápida: los modos 1–4 comparten el núcleo simulado (`agregar_proceso`, `liberar_proceso`, `mostrar_estado`), mientras que el modo 5 usa la rama de carga real (`ejecutar_binario` → `agregar_proceso_real` → `cargar_pendientes` → `cargar_bloque_desde_archivo` → `buscar_marco_libre`) y las utilidades de tiempo y descarga. Todas las ramas convergen en `sistema_destruir()` antes de `return 0`.
+
 ## 7. Ejecución
 
 Compilación y corrida real utilizadas para verificar el documento (sin advertencias con `-Wall -Wextra`):
