@@ -39,7 +39,7 @@ Mtro. Rafael de la Rosa Flores
 |----------|------|---------|
 | 1 | Lista ligada de procesos actualizada durante la ejecución | [Abrir](reports/programa-1/REPORT.md) |
 | 2 | Buffer máximo, binarios del disco y visualización ASCII | [Abrir](reports/programa-2/REPORT.md) |
-| 3 | Paginación: tabla de páginas, ELF, ticks, resolución por nombre desde `$PATH` y ejecución real | [Abrir](reports/programa-3/REPORT.md) |
+| 3 | Paginación: buffer máximo, tabla de páginas, ELF, ticks, nombres desde `$PATH` y ejecución real | [Abrir](reports/programa-3/REPORT.md) |
 | 4 | Análisis de `/proc/[pid]/maps` y `statm` | [Abrir](reports/programa-4/REPORT.md) |
 | 5 | Lectura completa de ext4: superbloque, GDT 64 bits y directorio raíz | [Abrir](reports/programa-5/REPORT.md) |
 | 6 | Buffer máximo, páginas, bloques y verificación en `/proc/PID` | [Abrir](reports/programa-6/REPORT.md) |

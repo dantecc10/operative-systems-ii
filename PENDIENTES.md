@@ -14,7 +14,7 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 |----------|-----------|--------|
 | `program-1` | Lista ligada de procesos actualizada durante ejecución | Completo |
 | `program-2` | Buffer máximo + binarios del disco + visualización ASCII | Completo (aprobado) |
-| `program-3` | Simulador de paginación + carga real de binarios | Completo (tabla de páginas, ELF, ticks, nombres desde $PATH y execv) |
+| `program-3` | Simulador de paginación + carga real de binarios | Completo (buffer máximo, tabla de páginas, ELF, ticks, nombres desde $PATH y execv) |
 | `program-4` | Análisis de `/proc/[pid]/maps` y `statm` | Completo |
 | `program-5` | Lectura completa de ext4 | Completo (superbloque, GDT 64BIT, bitmaps, inodos y root) |
 | `program-6` | Buffer máximo + páginas + bloques + `/proc/PID` | Completo |
@@ -42,7 +42,8 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 - **Estado:** Completo (implementación híbrida: carga y ejecución reales + simulador de paginación).
 - **Cubierto por:** `program-3.c`, opción `5`; comparado con la entrega de referencia `Actividad3-simuladorPaginacion.c`.
 - **Qué hace:**
-  - 1 MiB de RAM simulada (`calloc`), 256 marcos de 4096 bytes y 26 ranuras etiquetadas `A`–`Z` con tabla de páginas enlazada (página virtual → marco físico) por proceso.
+  - Buffer máximo dinámico: búsqueda binaria con `malloc` hasta la RAM física del equipo (14.91 GiB en este sistema, 3,908,345 marcos de 4096 B), con metadatos por marco reservados también de forma dinámica. Linux usa overcommit: el RSS real fue ~98 MB porque solo se tocan las páginas copiadas.
+  - 26 ranuras etiquetadas `A`–`Z` con tabla de páginas enlazada (página virtual → marco físico) por proceso.
   - Valida la ruta (`stat`/`access`) **y** la cabecera ELF (`<elf.h>`, magia `ELFMAG` y tamaño mínimo); rechaza scripts y archivos demasiado pequeños.
   - Calcula las páginas y aplica **carga atómica**: si no caben todas, rechaza el proceso sin crear el hijo.
   - Copia cada página con `pread()` al marco correspondiente y registra su entrada en la tabla de páginas; `v <marco>` vuelca 64 bytes como prueba real.

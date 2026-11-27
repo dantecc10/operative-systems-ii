@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <limits.h>
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
@@ -20,7 +21,6 @@
 #include <time.h>
 #include <elf.h>
 
-#define TOTAL_FRAMES 256
 #define MAX_PROCESOS 26
 #define MAX_NOMBRE 30
 #define MAX_RUTA 256
@@ -72,12 +72,12 @@ typedef struct {
 } Proceso;
 
 typedef struct {
-    int marcos[TOTAL_FRAMES];          /* -1 = libre, si no = PID */
-    unsigned char *memoria;            /* buffer fisico real */
-    size_t offset[TOTAL_FRAMES];       /* offset del archivo en el marco */
-    size_t bytes[TOTAL_FRAMES];        /* bytes copiados */
-    int pagina_virtual[TOTAL_FRAMES];  /* pagina virtual guardada en el marco */
-    char etiqueta[TOTAL_FRAMES];       /* letra del proceso dueno */
+    int *marcos;                       /* -1 = libre, si no = PID */
+    unsigned char *memoria;            /* buffer fisico real (tamano maximo) */
+    size_t *offset;                    /* offset del archivo en el marco */
+    size_t *bytes;                     /* bytes copiados */
+    int *pagina_virtual;               /* pagina virtual guardada en el marco */
+    char *etiqueta;                    /* letra del proceso dueno */
     Proceso procesos[MAX_PROCESOS];    /* ranuras 'A' a 'Z' */
     int num_procesos;
 } Sistema;
@@ -95,6 +95,7 @@ typedef struct {
 } Catalogo;
 
 static Catalogo catalogo;
+static int total_frames;   /* se calcula en tiempo de ejecucion */
 
 /* Declaraciones adelantadas */
 static int cargar_pendientes(Sistema *s, int idx);
@@ -248,10 +249,89 @@ static int es_builtin(const char *nombre) {
     return 0;
 }
 
+/* RAM fisica del equipo (tope para la busqueda del buffer maximo) */
+static size_t physical_ram(void) {
+    long paginas = sysconf(_SC_PHYS_PAGES);
+    long tam_pagina = sysconf(_SC_PAGE_SIZE);
+
+    if (paginas < 1 || tam_pagina < 1)
+        return 0;
+    return (size_t)paginas * (size_t)tam_pagina;
+}
+
+/* Comprueba si malloc puede otorgar un bloque de ese tamano */
+static int se_puede(size_t tamano) {
+    void *p;
+
+    if (tamano == 0)
+        return 0;
+    p = malloc(tamano);
+    if (p == NULL)
+        return 0;
+    free(p);
+    return 1;
+}
+
+/* Busqueda binaria del bloque mas grande que malloc acepta */
+static size_t buscar_maximo(size_t tope) {
+    size_t lo = 0, hi = tope, mid;
+
+    while (lo < hi) {
+        mid = lo + (hi - lo + 1) / 2;
+        if (se_puede(mid))
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    return lo;
+}
+
 static void sistema_init(Sistema *s) {
     int i;
+    size_t tope = physical_ram();
+    size_t max;
+    size_t marcos_n;
 
-    for (i = 0; i < TOTAL_FRAMES; i++) {
+    if (tope == 0)
+        tope = (size_t)64 * 1024 * 1024;
+    max = buscar_maximo(tope);
+    if (max < (size_t)PAGINA_BYTES)
+        max = (size_t)PAGINA_BYTES;
+
+    s->memoria = (unsigned char *)calloc(max, 1);
+    while (s->memoria == NULL && max > (size_t)PAGINA_BYTES) {
+        max /= 2;
+        s->memoria = (unsigned char *)calloc(max, 1);
+    }
+    if (s->memoria == NULL) {
+        perror("calloc");
+        exit(1);
+    }
+
+    marcos_n = max / (size_t)PAGINA_BYTES;
+    if (marcos_n < 1)
+        marcos_n = 1;
+    if (marcos_n > (size_t)INT_MAX)
+        marcos_n = (size_t)INT_MAX;
+    total_frames = (int)marcos_n;
+
+    s->marcos = (int *)calloc(marcos_n, sizeof(int));
+    s->offset = (size_t *)calloc(marcos_n, sizeof(size_t));
+    s->bytes = (size_t *)calloc(marcos_n, sizeof(size_t));
+    s->pagina_virtual = (int *)calloc(marcos_n, sizeof(int));
+    s->etiqueta = (char *)calloc(marcos_n, sizeof(char));
+    if (s->marcos == NULL || s->offset == NULL || s->bytes == NULL ||
+        s->pagina_virtual == NULL || s->etiqueta == NULL) {
+        perror("calloc (metadatos de marcos)");
+        exit(1);
+    }
+
+    printf("[+] Buffer maximo reservado: %zu bytes (%.2f GiB)\n", max,
+           (double)max / (1024.0 * 1024.0 * 1024.0));
+    printf("[+] Marcos fisicos disponibles: %d de %d bytes\n",
+           total_frames, PAGINA_BYTES);
+
+    for (i = 0; i < total_frames; i++) {
         s->marcos[i] = -1;
         s->offset[i] = 0;
         s->bytes[i] = 0;
@@ -266,11 +346,6 @@ static void sistema_init(Sistema *s) {
         s->procesos[i].ruta[0] = '\0';
     }
     s->num_procesos = 0;
-    s->memoria = (unsigned char *)calloc((size_t)TOTAL_FRAMES, PAGINA_BYTES);
-    if (s->memoria == NULL) {
-        perror("calloc");
-        exit(1);
-    }
     tick_global = 0;
     terminar_simulacion = 0;
 }
@@ -280,19 +355,29 @@ static void sistema_limpiar(Sistema *s) {
 
     for (i = 0; i < MAX_PROCESOS; i++)
         liberar_slot(s, i);
-    for (i = 0; i < TOTAL_FRAMES; i++) {
+    for (i = 0; i < total_frames; i++) {
         s->marcos[i] = -1;
         s->offset[i] = 0;
         s->bytes[i] = 0;
         s->pagina_virtual[i] = -1;
         s->etiqueta[i] = '.';
     }
-    if (s->memoria != NULL)
-        memset(s->memoria, 0, (size_t)TOTAL_FRAMES * PAGINA_BYTES);
+    /* Los marcos ya se limpian uno por uno en liberar_tabla_paginas();
+     * no se hace memset de todo el buffer para no tocar gigabytes. */
 }
 
 static void sistema_destruir(Sistema *s) {
+    free(s->marcos);
+    free(s->offset);
+    free(s->bytes);
+    free(s->pagina_virtual);
+    free(s->etiqueta);
     free(s->memoria);
+    s->marcos = NULL;
+    s->offset = NULL;
+    s->bytes = NULL;
+    s->pagina_virtual = NULL;
+    s->etiqueta = NULL;
     s->memoria = NULL;
 }
 
@@ -301,7 +386,7 @@ static int contar_marcos_libres(const Sistema *s) {
     int libres = 0;
     int i;
 
-    for (i = 0; i < TOTAL_FRAMES; i++) {
+    for (i = 0; i < total_frames; i++) {
         if (s->marcos[i] == -1)
             libres++;
     }
@@ -314,7 +399,7 @@ static int contar_marcos_libres(const Sistema *s) {
 
 static int buscar_marco_libre(const Sistema *s) {
     int i;
-    for (i = 0; i < TOTAL_FRAMES; i++) {
+    for (i = 0; i < total_frames; i++) {
         if (s->marcos[i] == -1)
             return i;
     }
@@ -352,7 +437,7 @@ static void liberar_tabla_paginas(Sistema *s, int idx) {
         int marco = actual->num_marco;
         EntradaPagina *siguiente = actual->siguiente;
 
-        if (marco >= 0 && marco < TOTAL_FRAMES) {
+        if (marco >= 0 && marco < total_frames) {
             if (s->memoria != NULL)
                 memset(s->memoria + (size_t)marco * PAGINA_BYTES, 0, PAGINA_BYTES);
             s->marcos[marco] = -1;
@@ -433,15 +518,16 @@ static void barra_progreso(int restantes, int iniciales, char *buf, size_t tam) 
 /* Mapa de 256 marcos en cuadricula 16x16 (estilo referencia) */
 static void imprimir_mapa_memoria(const Sistema *s) {
     int libres = contar_marcos_libres(s);
-    int ocupados = TOTAL_FRAMES - libres;
+    int ocupados = total_frames - libres;
     int fila, col, i, hay_activos = 0;
+    int mostrados = (total_frames < 256) ? total_frames : 256;
 
     printf("\n============================================================\n");
     printf(" SIMULADOR DE PAGINACION | TICK #%d | MARCOS: %d/%d ocupados (%.1f%%)\n",
-           tick_global, ocupados, TOTAL_FRAMES, (ocupados * 100.0f) / TOTAL_FRAMES);
+           tick_global, ocupados, total_frames, (ocupados * 100.0f) / total_frames);
     printf("============================================================\n");
 
-    for (fila = 0; fila < TOTAL_FRAMES / COLUMNAS_MAPA; fila++) {
+    for (fila = 0; fila < mostrados / COLUMNAS_MAPA; fila++) {
         printf("  %03d-%03d: ", fila * COLUMNAS_MAPA, (fila + 1) * COLUMNAS_MAPA - 1);
         for (col = 0; col < COLUMNAS_MAPA; col++) {
             int marco = fila * COLUMNAS_MAPA + col;
@@ -449,6 +535,9 @@ static void imprimir_mapa_memoria(const Sistema *s) {
         }
         printf("\n");
     }
+    if (mostrados < total_frames)
+        printf("  ... (%d marcos mas; %d en total)\n",
+               total_frames - mostrados, total_frames);
 
     printf("------------------------------------------------------------\n");
     printf(" PROCESOS ACTIVOS Y TIEMPO DE VIDA RESTANTE:\n");
@@ -480,8 +569,8 @@ static void mostrar_estado(const Sistema *s) {
     printf("  SIMULADOR DE ADMINISTRACION DE MEMORIA Y PAGINACION\n");
     printf("============================================================\n\n");
 
-    printf("Memoria Fisica (Marcos de Pagina: %d):\n[ ", TOTAL_FRAMES);
-    for (i = 0; i < TOTAL_FRAMES; i++) {
+    printf("Memoria Fisica (Marcos de Pagina: %d):\n[ ", total_frames);
+    for (i = 0; i < (total_frames < 256 ? total_frames : 256); i++) {
         if (s->marcos[i] == -1)
             printf(GRIS "." RESET " ");
         else
@@ -517,7 +606,7 @@ static void mostrar_marco(const Sistema *s, int marco) {
     const unsigned char *datos;
     size_t i, j;
 
-    if (marco < 0 || marco >= TOTAL_FRAMES || s->marcos[marco] == -1) {
+    if (marco < 0 || marco >= total_frames || s->marcos[marco] == -1) {
         printf("[!] El marco %d no esta ocupado.\n", marco);
         return;
     }
