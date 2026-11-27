@@ -14,7 +14,7 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 |----------|-----------|--------|
 | `program-1` | Lista ligada de procesos actualizada durante ejecución | Completo |
 | `program-2` | Buffer máximo + binarios del disco + visualización ASCII | Completo (aprobado) |
-| `program-3` | Simulador de paginación + carga real de binarios | Completo (modo 5 con bytes reales) |
+| `program-3` | Simulador de paginación + carga real de binarios | Completo (tabla de páginas, ELF, ticks, nombres desde $PATH y execv) |
 | `program-4` | Análisis de `/proc/[pid]/maps` y `statm` | Completo |
 | `program-5` | Lectura completa de ext4 | Completo (superbloque, GDT 64BIT, bitmaps, inodos y root) |
 | `program-6` | Buffer máximo + páginas + bloques + `/proc/PID` | Completo |
@@ -39,19 +39,20 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 
 ### Requisito 3: dividir procesos en bloques, cargar por bloque, esperar, borrar y subir otro
 
-- **Estado:** Completo (carga efectiva de binarios, sin simulación de ejecución).
-- **Cubierto por:** `program-3.c`, opción `5` (modo de carga real).
+- **Estado:** Completo (implementación híbrida: carga y ejecución reales + simulador de paginación).
+- **Cubierto por:** `program-3.c`, opción `5`; comparado con la entrega de referencia `Actividad3-simuladorPaginacion.c`.
 - **Qué hace:**
-  - Recibe rutas de ejecutables por línea de comandos (`./program-3 5 /bin/ls /bin/true`) y permite lanzar otros con `e <ruta> [args...]`.
-  - Valida que la ruta sea un archivo regular ejecutable (`stat` + `access(X_OK)`).
-  - Calcula los bloques de 4096 bytes a partir del tamaño real del binario.
-  - Copia físicamente cada bloque con `pread()` desde su offset en el archivo a un buffer real de 256 marcos (1 MiB), guardando el offset y los bytes copiados por marco.
-  - Crea un hijo con `fork` + `execv(ruta, args)`: el binario se ejecuta de verdad y se admiten argumentos.
-  - Mide el tiempo real con `clock_gettime(CLOCK_MONOTONIC)` y muestra un tiempo simulado adicional `+t` (200–3000 ms) para la demostración; el proceso se descarga al cumplirse ese plazo.
-  - `waitpid(WNOHANG)` recolecta los hijos mientras el bucle `select` sigue aceptando nuevos binarios; `liberar_proceso` limpia y reutiliza los marcos.
-  - El comando `v <marco>` vuelca 64 bytes del marco para verificar la carga real.
-- **Nota:** el buffer de marcos es memoria del propio programa (no páginas asignadas por el kernel); el tiempo `+t` es el único elemento simulado, y se identifica explícitamente como tal en la salida.
-- **Criterio de aceptación:** se lanzan varios binarios desde rutas reales, se ven los bloques copiados con offsets y bytes, se ejecutan con `execv`, se muestra el tiempo real junto al simulado y los marcos se liberan para cargar otros.
+  - 1 MiB de RAM simulada (`calloc`), 256 marcos de 4096 bytes y 26 ranuras etiquetadas `A`–`Z` con tabla de páginas enlazada (página virtual → marco físico) por proceso.
+  - Valida la ruta (`stat`/`access`) **y** la cabecera ELF (`<elf.h>`, magia `ELFMAG` y tamaño mínimo); rechaza scripts y archivos demasiado pequeños.
+  - Calcula las páginas y aplica **carga atómica**: si no caben todas, rechaza el proceso sin crear el hijo.
+  - Copia cada página con `pread()` al marco correspondiente y registra su entrada en la tabla de páginas; `v <marco>` vuelca 64 bytes como prueba real.
+  - Crea un hijo con `fork` + `execv(ruta, args)` (ejecución real) y admite argumentos y varias rutas por línea.
+  - Reloj de ticks: `DURACION_TICK = 10 s` (reducible con `-DDURACION_TICK=1`), vida aleatoria de 10–24 ticks, cuenta regresiva con barras `[#---]` en un mapa 16×16; al llegar a 0 se libera la tabla de páginas y los marcos.
+  - Catálogo automático de ELF ejecutables de `$PATH`: se pueden escribir solo nombres (`ls`, `cat`) y se resuelven a la primera ruta (p. ej. `/usr/bin/ls`), que se muestra en el mapa como `ls -> /usr/bin/ls`. Comando `bin <nombre>` lista todas las coincidencias; los builtins como `cd` avisan que no tienen ejecutable en disco.
+  - `waitpid(WNOHANG)` anota el tiempo real de ejecución; la descarga la decide el reloj de ticks (parte simulada, explicada en la salida).
+  - `sigaction(SIGINT)` con bandera atómica y limpieza total también en EOF; sin fugas ni zombis.
+- **Nota:** los modos 1–4 (simulador interactivo) se conservan y comparten la tabla de páginas y el mapa; el modo 5 añade la carga/ejecución real.
+- **Criterio de aceptación:** se cargan ELF reales desde rutas, se muestran las páginas copiadas y la tabla de páginas, se ejecutan con `execv`, envejecen por ticks y liberan todos sus marcos al terminar.
 
 ### Requisito 4: buffer máximo, tamaño de página, bloques y verificación en `/proc/PID`
 

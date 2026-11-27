@@ -1,5 +1,6 @@
 *.o
 *.gch
 core
+.fuse_hidden*
 rpc-practice/suma_client
 rpc-practice/suma_server
