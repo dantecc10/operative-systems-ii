@@ -28,7 +28,7 @@
 #define MAX_EXTENTS 4096
 #define TIPO_DESCONOCIDO 0
 
-/* Descodificacion explicita little-endian (x86_64) */
+/* Decodificación explícita little-endian (x86_64) */
 static uint16_t le16(const uint8_t *p) {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
@@ -38,7 +38,7 @@ static uint32_t le32(const uint8_t *p) {
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-/* Direccion de un bloque en bytes */
+/* Dirección de un bloque en bytes */
 static off_t direccion_bloque(uint64_t bloque, unsigned block_size) {
     return (off_t)(bloque * (uint64_t)block_size);
 }

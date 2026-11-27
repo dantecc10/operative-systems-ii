@@ -1579,12 +1579,12 @@ Prompts usados para llegar al resultado final:
 
 | # | Prompt textual | ¿Sirve? | LLM / Agente |
 |:-:|:-:|:-:|:-:|
-| 1 | **"Cómo representar la memoria física en C para simular paginación?"** — Conduce al arreglo `int marcos[TOTAL_FRAMES]` donde `-1` es libre y cualquier otro valor es el PID. | Sí | Gemini |
-| 2 | **"Cómo implementar la asignación first-fit en C?"** — Conduce a `asignar_memoria`, que recorre la memoria buscando el primer marco libre y omite los procesos con ruta real. | Sí | Gemini |
-| 3 | **"Cómo manejar la liberación de un proceso y reasignar sus marcos a otros?"** — Conduce a `liberar_proceso`, que limpia marcos y bytes, desplaza la cola, reasigna y recarga los bloques pendientes de los binarios reales. | Sí | Gemini |
-| 4 | **"Cómo mostrar el estado de la memoria con colores en terminal?"** — Conduce al uso de secuencias ANSI (`\033[32m` para verde, `\033[31m` para rojo, etc.). | Sí | Gemini |
-| 5 | **"Cómo hacer que el programa reciba la opción por argumento en vez de un menú?"** — Conduce al uso de `argv[1]` con `atoi` y un `switch` en `main`. | Sí | Gemini |
-| 6 | **"Cómo crear una demostración automática que muestre todo el ciclo de vida?"** — Conduce a `modo_auto`, que crea procesos, muestra estado, libera y repite con pausas. | Sí | Gemini |
-| 7 | **"Cómo evitar problemas con scanf y el buffer de entrada?"** — Conduce al uso de `fgets` + `atoi` en lugar de `scanf` directo. | Sí | Gemini |
-| 8 | **"Cómo validar PIDs duplicados y bloques inválidos antes de agregar un proceso?"** — Conduce a las validaciones en `agregar_proceso` que retornan códigos de error específicos. | Sí | Gemini |
+| 1 | **"¿Cómo representar la memoria física en C para simular paginación?"** — Conduce al arreglo `int marcos[TOTAL_FRAMES]` donde `-1` es libre y cualquier otro valor es el PID. | Sí | Gemini |
+| 2 | **"¿Cómo implementar la asignación first-fit en C?"** — Conduce a `asignar_memoria`, que recorre la memoria buscando el primer marco libre y omite los procesos con ruta real. | Sí | Gemini |
+| 3 | **"¿Cómo manejar la liberación de un proceso y reasignar sus marcos a otros?"** — Conduce a `liberar_proceso`, que limpia marcos y bytes, desplaza la cola, reasigna y recarga los bloques pendientes de los binarios reales. | Sí | Gemini |
+| 4 | **"¿Cómo mostrar el estado de la memoria con colores en terminal?"** — Conduce al uso de secuencias ANSI (`\033[32m` para verde, `\033[31m` para rojo, etc.). | Sí | Gemini |
+| 5 | **"¿Cómo hacer que el programa reciba la opción por argumento en vez de un menú?"** — Conduce al uso de `argv[1]` con `atoi` y un `switch` en `main`. | Sí | Gemini |
+| 6 | **"¿Cómo crear una demostración automática que muestre todo el ciclo de vida?"** — Conduce a `modo_auto`, que crea procesos, muestra estado, libera y repite con pausas. | Sí | Gemini |
+| 7 | **"¿Cómo evitar problemas con scanf y el buffer de entrada?"** — Conduce al uso de `fgets` + `atoi` en lugar de `scanf` directo. | Sí | Gemini |
+| 8 | **"¿Cómo validar PIDs duplicados y bloques inválidos antes de agregar un proceso?"** — Conduce a las validaciones en `agregar_proceso` que retornan códigos de error específicos. | Sí | Gemini |
 | 9 | **"El programa 3 con fork debería poder mantener la simulación de procesos en ejecución durante un tiempo aleatorio en ms o s, y mientras ofrecer la interfaz al usuario para mientras 'ejecutar' otro binario de las rutas de archivos ejecutables (si es que es ejecutable)"** — Conduce al modo 5: `fork` + `execv` con argumentos, carga real de cada bloque con `open`/`pread` en un buffer de 1 MiB, medición con `clock_gettime`, proyección de `+t` simulado, descarga de marcos al cumplirse el plazo y menú no bloqueante con `select` y comando `v` para volcar marcos. | Sí | opencode |
