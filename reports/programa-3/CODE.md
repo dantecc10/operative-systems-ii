@@ -1,6 +1,6 @@
 # Programa 3 - Codigo completo y funciones
 
-Copia exacta de `programs/program-3.c` (1380 lineas): el bloque siguiente reproduce el archivo completo, sin recortes ni texto anadido.
+Copia exacta de `programs/program-3.c` (1392 lineas): el bloque siguiente reproduce el archivo completo, sin recortes ni texto anadido.
 
 ## 1. Codigo completo
 
@@ -1131,260 +1131,272 @@ Copia exacta de `programs/program-3.c` (1380 lineas): el bloque siguiente reprod
 1124 |         return -1;
 1125 |     }
 1126 |     if (hijo == 0) {
-1127 |         close(fd);
-1128 |         execv(ruta, args);
-1129 |         perror("execv");
-1130 |         _exit(127);
-1131 |     }
-1132 | 
-1133 |     if (agregar_proceso_real(s, ruta, (int)hijo, paginas, tamano, fd, ticks) != 0) {
-1134 |         close(fd);
-1135 |         kill(hijo, SIGTERM);
-1136 |         waitpid(hijo, NULL, 0);
-1137 |         printf("[!] No se pudo registrar '%s'.\n", ruta);
-1138 |         return -1;
-1139 |     }
-1140 |     close(fd);
-1141 | 
-1142 |     printf("[+] Proceso [%c] (PID %d) cargado: '%s' (%zu bytes -> %d paginas, vida %d ticks)\n",
-1143 |            s->procesos[buscar_proceso(s, (int)hijo)].etiqueta, (int)hijo,
-1144 |            ruta, tamano, paginas, ticks);
-1145 |     return 0;
-1146 | }
-1147 | 
-1148 | /* Recolecta hijos reales y anota su tiempo real */
-1149 | static int reapear_hijos(Sistema *s) {
-1150 |     int estado, idx, cambios = 0;
-1151 |     pid_t pid;
-1152 | 
-1153 |     while ((pid = waitpid(-1, &estado, WNOHANG)) > 0) {
-1154 |         idx = buscar_proceso(s, (int)pid);
-1155 |         if (idx >= 0) {
-1156 |             s->procesos[idx].terminado = 1;
-1157 |             s->procesos[idx].tiempo_real = ahora_segundos() - s->procesos[idx].inicio_seg;
-1158 |             cambios = 1;
-1159 |         }
-1160 |     }
-1161 |     return cambios;
-1162 | }
-1163 | 
-1164 | /* Descuenta un tick a todos los procesos; libera los que llegan a cero */
-1165 | static void procesar_tick(Sistema *s) {
-1166 |     int i;
-1167 | 
-1168 |     tick_global++;
-1169 |     printf("\n[RELOJ] Tick #%d completado (%d segundos transcurridos)...\n",
-1170 |            tick_global, DURACION_TICK);
-1171 | 
-1172 |     for (i = 0; i < MAX_PROCESOS; i++) {
-1173 |         Proceso *p = &s->procesos[i];
-1174 |         if (!p->activo)
-1175 |             continue;
-1176 |         p->ticks_restantes--;
-1177 |         if (p->ticks_restantes <= 0) {
-1178 |             if (!p->terminado && p->pid > 0) {
-1179 |                 kill((pid_t)p->pid, SIGTERM);
-1180 |                 waitpid((pid_t)p->pid, NULL, 0);
-1181 |             }
-1182 |             liberar_slot(s, i);
-1183 |         }
-1184 |     }
-1185 | }
-1186 | 
-1187 | /* Termina hijos reales y limpia todos los marcos */
-1188 | static void terminar_todos(Sistema *s) {
-1189 |     int i;
-1190 | 
-1191 |     for (i = 0; i < MAX_PROCESOS; i++) {
-1192 |         if (s->procesos[i].activo && s->procesos[i].pid > 0) {
-1193 |             kill((pid_t)s->procesos[i].pid, SIGTERM);
-1194 |             waitpid((pid_t)s->procesos[i].pid, NULL, 0);
+1127 |         int devnull;
+1128 | 
+1129 |         close(fd);
+1130 |         /* El binario no debe robar las teclas del simulador ni ensuciar
+1131 |          * el mapa con su propia salida: se aísla su E/S antes de execv. */
+1132 |         devnull = open("/dev/null", O_RDWR);
+1133 |         if (devnull >= 0) {
+1134 |             dup2(devnull, STDIN_FILENO);
+1135 |             dup2(devnull, STDOUT_FILENO);
+1136 |             dup2(devnull, STDERR_FILENO);
+1137 |             if (devnull > STDERR_FILENO)
+1138 |                 close(devnull);
+1139 |         }
+1140 |         execv(ruta, args);
+1141 |         perror("execv");
+1142 |         _exit(127);
+1143 |     }
+1144 | 
+1145 |     if (agregar_proceso_real(s, ruta, (int)hijo, paginas, tamano, fd, ticks) != 0) {
+1146 |         close(fd);
+1147 |         kill(hijo, SIGTERM);
+1148 |         waitpid(hijo, NULL, 0);
+1149 |         printf("[!] No se pudo registrar '%s'.\n", ruta);
+1150 |         return -1;
+1151 |     }
+1152 |     close(fd);
+1153 | 
+1154 |     printf("[+] Proceso [%c] (PID %d) cargado: '%s' (%zu bytes -> %d paginas, vida %d ticks)\n",
+1155 |            s->procesos[buscar_proceso(s, (int)hijo)].etiqueta, (int)hijo,
+1156 |            ruta, tamano, paginas, ticks);
+1157 |     return 0;
+1158 | }
+1159 | 
+1160 | /* Recolecta hijos reales y anota su tiempo real */
+1161 | static int reapear_hijos(Sistema *s) {
+1162 |     int estado, idx, cambios = 0;
+1163 |     pid_t pid;
+1164 | 
+1165 |     while ((pid = waitpid(-1, &estado, WNOHANG)) > 0) {
+1166 |         idx = buscar_proceso(s, (int)pid);
+1167 |         if (idx >= 0) {
+1168 |             s->procesos[idx].terminado = 1;
+1169 |             s->procesos[idx].tiempo_real = ahora_segundos() - s->procesos[idx].inicio_seg;
+1170 |             cambios = 1;
+1171 |         }
+1172 |     }
+1173 |     return cambios;
+1174 | }
+1175 | 
+1176 | /* Descuenta un tick a todos los procesos; libera los que llegan a cero */
+1177 | static void procesar_tick(Sistema *s) {
+1178 |     int i;
+1179 | 
+1180 |     tick_global++;
+1181 |     printf("\n[RELOJ] Tick #%d completado (%d segundos transcurridos)...\n",
+1182 |            tick_global, DURACION_TICK);
+1183 | 
+1184 |     for (i = 0; i < MAX_PROCESOS; i++) {
+1185 |         Proceso *p = &s->procesos[i];
+1186 |         if (!p->activo)
+1187 |             continue;
+1188 |         p->ticks_restantes--;
+1189 |         if (p->ticks_restantes <= 0) {
+1190 |             if (!p->terminado && p->pid > 0) {
+1191 |                 kill((pid_t)p->pid, SIGTERM);
+1192 |                 waitpid((pid_t)p->pid, NULL, 0);
+1193 |             }
+1194 |             liberar_slot(s, i);
 1195 |         }
 1196 |     }
-1197 |     sistema_limpiar(s);
-1198 |     printf("[OK] Procesos terminados, tablas de paginas y marcos liberados.\n");
-1199 | }
-1200 | 
-1201 | /* Resuelve un nombre desde $PATH (o usa la ruta tal cual) y lo lanza */
-1202 | static void lanzar_token(Sistema *s, const char *token) {
-1203 |     const char *ruta = token;
-1204 |     char *args[2];
-1205 | 
-1206 |     if (strchr(token, '/') == NULL) {
-1207 |         if (es_builtin(token)) {
-1208 |             printf("[!] '%s' es un comando interno del shell, no tiene ejecutable en disco.\n",
-1209 |                    token);
-1210 |             return;
-1211 |         }
-1212 |         ruta = resolver_comando(&catalogo, token);
-1213 |         if (ruta == NULL) {
-1214 |             printf("[!] No encontrado en $PATH: %s\n", token);
-1215 |             return;
-1216 |         }
-1217 |     }
-1218 |     args[0] = (char *)ruta;
-1219 |     args[1] = NULL;
-1220 |     ejecutar_binario(s, 1, args, 0);
-1221 | }
-1222 | 
-1223 | void modo_fork(Sistema *s, int argc, char **argv) {
-1224 |     char linea[512];
-1225 |     char *args[MAX_ARGS];
-1226 |     fd_set rfds;
-1227 |     struct timeval tv;
-1228 |     int listo, i;
-1229 | 
-1230 |     configurar_senales();
-1231 |     inicializar_catalogo(&catalogo);
-1232 |     srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
-1233 | 
-1234 |     for (i = 2; i < argc && !terminar_simulacion; i++)
-1235 |         ejecutar_binario(s, argc, argv, i);
-1236 | 
-1237 |     printf("\n=== MODO 5: CARGA REAL DE BINARIOS (tick cada %d s) ===\n", DURACION_TICK);
-1238 |     printf("Comandos:\n");
-1239 |     printf("  ls, cat, ...     cargar por nombre (se resuelve en $PATH)\n");
-1240 |     printf("  e <ruta|nombre>  cargar y ejecutar un ELF\n");
-1241 |     printf("  bin <nombre>     mostrar todas las rutas del catalogo\n");
-1242 |     printf("  v <marco>        volcar 64 bytes de un marco\n");
-1243 |     printf("  l / mapa         mostrar el estado\n");
-1244 |     printf("  t               terminar todos los procesos\n");
-1245 |     printf("  q / salir       salir\n\n");
-1246 | 
-1247 |     imprimir_mapa_memoria(s);
-1248 |     printf("Carga en caliente activa > ");
-1249 |     fflush(stdout);
-1250 | 
-1251 |     while (!terminar_simulacion) {
-1252 |         FD_ZERO(&rfds);
-1253 |         FD_SET(STDIN_FILENO, &rfds);
-1254 |         tv.tv_sec = DURACION_TICK;
-1255 |         tv.tv_usec = 0;
-1256 | 
-1257 |         listo = select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv);
-1258 |         if (listo < 0) {
-1259 |             if (errno == EINTR)
-1260 |                 break;
-1261 |             perror("select");
-1262 |             break;
-1263 |         }
-1264 |         if (listo == 0) {
-1265 |             procesar_tick(s);
-1266 |             imprimir_mapa_memoria(s);
-1267 |             if (!terminar_simulacion) {
-1268 |                 printf("Carga en caliente activa > ");
-1269 |                 fflush(stdout);
-1270 |             }
-1271 |             continue;
-1272 |         }
-1273 | 
-1274 |         if (fgets(linea, sizeof(linea), stdin) == NULL) {
-1275 |             terminar_simulacion = 1;
-1276 |             break;
-1277 |         }
-1278 |         linea[strcspn(linea, "\r\n")] = '\0';
-1279 | 
-1280 |         if (strcmp(linea, "q") == 0 || strcmp(linea, "salir") == 0 ||
-1281 |             strcmp(linea, "exit") == 0) {
-1282 |             terminar_simulacion = 1;
-1283 |         } else if (strcmp(linea, "t") == 0) {
-1284 |             terminar_todos(s);
-1285 |             imprimir_mapa_memoria(s);
-1286 |         } else if (strcmp(linea, "l") == 0 || strcmp(linea, "mapa") == 0 || linea[0] == '\0') {
-1287 |             imprimir_mapa_memoria(s);
-1288 |         } else if (linea[0] == 'v' || linea[0] == 'V') {
-1289 |             mostrar_marco(s, atoi(linea + 1));
-1290 |         } else if (linea[0] == 'e' || linea[0] == 'E') {
-1291 |             int n = dividir_comandos(linea + 1, args, MAX_ARGS);
-1292 |             if (n < 1)
-1293 |                 printf("[!] Uso: e <ruta_o_nombre> [argumentos...]\n");
-1294 |             else {
-1295 |                 for (i = 0; i < n && !terminar_simulacion; i++)
-1296 |                     lanzar_token(s, args[i]);
-1297 |             }
-1298 |             imprimir_mapa_memoria(s);
-1299 |         } else if (strncmp(linea, "bin", 3) == 0 &&
-1300 |                    (linea[3] == ' ' || linea[3] == '\0')) {
-1301 |             int n = dividir_comandos(linea + 3, args, MAX_ARGS);
-1302 |             if (n < 1)
-1303 |                 printf("[!] Uso: bin <nombre>\n");
-1304 |             else {
-1305 |                 for (i = 0; i < n; i++)
-1306 |                     listar_coincidencias(&catalogo, args[i]);
-1307 |             }
-1308 |         } else {
-1309 |             /* Nombres de comando o rutas, varios por linea */
-1310 |             int n = dividir_comandos(linea, args, MAX_ARGS);
-1311 |             for (i = 0; i < n && !terminar_simulacion; i++)
-1312 |                 lanzar_token(s, args[i]);
-1313 |             imprimir_mapa_memoria(s);
-1314 |         }
-1315 | 
-1316 |         reapear_hijos(s);
-1317 |         if (!terminar_simulacion) {
-1318 |             printf("Carga en caliente activa > ");
-1319 |             fflush(stdout);
-1320 |         }
-1321 |     }
-1322 | 
-1323 |     terminar_todos(s);
-1324 |     printf("Saliendo del modo fork. Simulacion finalizada sin fugas de memoria.\n");
-1325 | }
-1326 | 
-1327 | void uso(const char *prog) {
-1328 |     fprintf(stderr,
-1329 |         "Uso: %s <opcion> [rutas...]\n\n"
-1330 |         "Opciones:\n"
-1331 |         "  1   Crear nuevo proceso (PID, nombre, bloques)\n"
-1332 |         "  2   Finalizar proceso (PID)\n"
-1333 |         "  3   Demostracion automatica\n"
-1334 |         "  4   Menu interactivo\n"
-1335 |         "  5   Cargar y ejecutar ELF reales (tick cada %d s)\n"
-1336 |         "\n"
-1337 |         "Ejemplo: %s 5 /bin/ls /bin/true\n"
-1338 |         "Dentro del modo 5: ls, cd, bin ls, e /bin/sleep 5, mapa, v 0, t, q\n",
-1339 |         prog, DURACION_TICK, prog);
-1340 | }
-1341 | 
-1342 | int main(int argc, char **argv) {
-1343 |     Sistema s;
-1344 | 
-1345 |     if (argc < 2) {
-1346 |         uso(argv[0]);
-1347 |         return 1;
-1348 |     }
-1349 | 
-1350 |     sistema_init(&s);
-1351 | 
-1352 |     switch (atoi(argv[1])) {
-1353 |         case 1:
-1354 |             mostrar_estado(&s);
-1355 |             modo_crear(&s);
-1356 |             mostrar_estado(&s);
-1357 |             break;
-1358 |         case 2:
-1359 |             mostrar_estado(&s);
-1360 |             modo_liberar(&s);
-1361 |             mostrar_estado(&s);
-1362 |             break;
-1363 |         case 3:
-1364 |             modo_auto(&s);
-1365 |             break;
-1366 |         case 4:
-1367 |             modo_menu(&s);
-1368 |             break;
-1369 |         case 5:
-1370 |             modo_fork(&s, argc, argv);
-1371 |             break;
-1372 |         default:
-1373 |             uso(argv[0]);
-1374 |             sistema_destruir(&s);
-1375 |             return 1;
-1376 |     }
-1377 | 
-1378 |     sistema_destruir(&s);
-1379 |     return 0;
-1380 | }
+1197 | }
+1198 | 
+1199 | /* Termina hijos reales y limpia todos los marcos */
+1200 | static void terminar_todos(Sistema *s) {
+1201 |     int i;
+1202 | 
+1203 |     for (i = 0; i < MAX_PROCESOS; i++) {
+1204 |         if (s->procesos[i].activo && s->procesos[i].pid > 0) {
+1205 |             kill((pid_t)s->procesos[i].pid, SIGTERM);
+1206 |             waitpid((pid_t)s->procesos[i].pid, NULL, 0);
+1207 |         }
+1208 |     }
+1209 |     sistema_limpiar(s);
+1210 |     printf("[OK] Procesos terminados, tablas de paginas y marcos liberados.\n");
+1211 | }
+1212 | 
+1213 | /* Resuelve un nombre desde $PATH (o usa la ruta tal cual) y lo lanza */
+1214 | static void lanzar_token(Sistema *s, const char *token) {
+1215 |     const char *ruta = token;
+1216 |     char *args[2];
+1217 | 
+1218 |     if (strchr(token, '/') == NULL) {
+1219 |         if (es_builtin(token)) {
+1220 |             printf("[!] '%s' es un comando interno del shell, no tiene ejecutable en disco.\n",
+1221 |                    token);
+1222 |             return;
+1223 |         }
+1224 |         ruta = resolver_comando(&catalogo, token);
+1225 |         if (ruta == NULL) {
+1226 |             printf("[!] No encontrado en $PATH: %s\n", token);
+1227 |             return;
+1228 |         }
+1229 |     }
+1230 |     args[0] = (char *)ruta;
+1231 |     args[1] = NULL;
+1232 |     ejecutar_binario(s, 1, args, 0);
+1233 | }
+1234 | 
+1235 | void modo_fork(Sistema *s, int argc, char **argv) {
+1236 |     char linea[512];
+1237 |     char *args[MAX_ARGS];
+1238 |     fd_set rfds;
+1239 |     struct timeval tv;
+1240 |     int listo, i;
+1241 | 
+1242 |     configurar_senales();
+1243 |     inicializar_catalogo(&catalogo);
+1244 |     srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
+1245 | 
+1246 |     for (i = 2; i < argc && !terminar_simulacion; i++)
+1247 |         ejecutar_binario(s, argc, argv, i);
+1248 | 
+1249 |     printf("\n=== MODO 5: CARGA REAL DE BINARIOS (tick cada %d s) ===\n", DURACION_TICK);
+1250 |     printf("Comandos:\n");
+1251 |     printf("  ls, cat, ...     cargar por nombre (se resuelve en $PATH)\n");
+1252 |     printf("  e <ruta|nombre>  cargar y ejecutar un ELF\n");
+1253 |     printf("  bin <nombre>     mostrar todas las rutas del catalogo\n");
+1254 |     printf("  v <marco>        volcar 64 bytes de un marco\n");
+1255 |     printf("  l / mapa         mostrar el estado\n");
+1256 |     printf("  t               terminar todos los procesos\n");
+1257 |     printf("  q / salir       salir\n\n");
+1258 | 
+1259 |     imprimir_mapa_memoria(s);
+1260 |     printf("Carga en caliente activa > ");
+1261 |     fflush(stdout);
+1262 | 
+1263 |     while (!terminar_simulacion) {
+1264 |         FD_ZERO(&rfds);
+1265 |         FD_SET(STDIN_FILENO, &rfds);
+1266 |         tv.tv_sec = DURACION_TICK;
+1267 |         tv.tv_usec = 0;
+1268 | 
+1269 |         listo = select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv);
+1270 |         if (listo < 0) {
+1271 |             if (errno == EINTR)
+1272 |                 break;
+1273 |             perror("select");
+1274 |             break;
+1275 |         }
+1276 |         if (listo == 0) {
+1277 |             procesar_tick(s);
+1278 |             imprimir_mapa_memoria(s);
+1279 |             if (!terminar_simulacion) {
+1280 |                 printf("Carga en caliente activa > ");
+1281 |                 fflush(stdout);
+1282 |             }
+1283 |             continue;
+1284 |         }
+1285 | 
+1286 |         if (fgets(linea, sizeof(linea), stdin) == NULL) {
+1287 |             terminar_simulacion = 1;
+1288 |             break;
+1289 |         }
+1290 |         linea[strcspn(linea, "\r\n")] = '\0';
+1291 | 
+1292 |         if (strcmp(linea, "q") == 0 || strcmp(linea, "salir") == 0 ||
+1293 |             strcmp(linea, "exit") == 0) {
+1294 |             terminar_simulacion = 1;
+1295 |         } else if (strcmp(linea, "t") == 0) {
+1296 |             terminar_todos(s);
+1297 |             imprimir_mapa_memoria(s);
+1298 |         } else if (strcmp(linea, "l") == 0 || strcmp(linea, "mapa") == 0 || linea[0] == '\0') {
+1299 |             imprimir_mapa_memoria(s);
+1300 |         } else if (linea[0] == 'v' || linea[0] == 'V') {
+1301 |             mostrar_marco(s, atoi(linea + 1));
+1302 |         } else if (linea[0] == 'e' || linea[0] == 'E') {
+1303 |             int n = dividir_comandos(linea + 1, args, MAX_ARGS);
+1304 |             if (n < 1)
+1305 |                 printf("[!] Uso: e <ruta_o_nombre> [argumentos...]\n");
+1306 |             else {
+1307 |                 for (i = 0; i < n && !terminar_simulacion; i++)
+1308 |                     lanzar_token(s, args[i]);
+1309 |             }
+1310 |             imprimir_mapa_memoria(s);
+1311 |         } else if (strncmp(linea, "bin", 3) == 0 &&
+1312 |                    (linea[3] == ' ' || linea[3] == '\0')) {
+1313 |             int n = dividir_comandos(linea + 3, args, MAX_ARGS);
+1314 |             if (n < 1)
+1315 |                 printf("[!] Uso: bin <nombre>\n");
+1316 |             else {
+1317 |                 for (i = 0; i < n; i++)
+1318 |                     listar_coincidencias(&catalogo, args[i]);
+1319 |             }
+1320 |         } else {
+1321 |             /* Nombres de comando o rutas, varios por linea */
+1322 |             int n = dividir_comandos(linea, args, MAX_ARGS);
+1323 |             for (i = 0; i < n && !terminar_simulacion; i++)
+1324 |                 lanzar_token(s, args[i]);
+1325 |             imprimir_mapa_memoria(s);
+1326 |         }
+1327 | 
+1328 |         reapear_hijos(s);
+1329 |         if (!terminar_simulacion) {
+1330 |             printf("Carga en caliente activa > ");
+1331 |             fflush(stdout);
+1332 |         }
+1333 |     }
+1334 | 
+1335 |     terminar_todos(s);
+1336 |     printf("Saliendo del modo fork. Simulacion finalizada sin fugas de memoria.\n");
+1337 | }
+1338 | 
+1339 | void uso(const char *prog) {
+1340 |     fprintf(stderr,
+1341 |         "Uso: %s <opcion> [rutas...]\n\n"
+1342 |         "Opciones:\n"
+1343 |         "  1   Crear nuevo proceso (PID, nombre, bloques)\n"
+1344 |         "  2   Finalizar proceso (PID)\n"
+1345 |         "  3   Demostracion automatica\n"
+1346 |         "  4   Menu interactivo\n"
+1347 |         "  5   Cargar y ejecutar ELF reales (tick cada %d s)\n"
+1348 |         "\n"
+1349 |         "Ejemplo: %s 5 /bin/ls /bin/true\n"
+1350 |         "Dentro del modo 5: ls, cd, bin ls, e /bin/sleep 5, mapa, v 0, t, q\n",
+1351 |         prog, DURACION_TICK, prog);
+1352 | }
+1353 | 
+1354 | int main(int argc, char **argv) {
+1355 |     Sistema s;
+1356 | 
+1357 |     if (argc < 2) {
+1358 |         uso(argv[0]);
+1359 |         return 1;
+1360 |     }
+1361 | 
+1362 |     sistema_init(&s);
+1363 | 
+1364 |     switch (atoi(argv[1])) {
+1365 |         case 1:
+1366 |             mostrar_estado(&s);
+1367 |             modo_crear(&s);
+1368 |             mostrar_estado(&s);
+1369 |             break;
+1370 |         case 2:
+1371 |             mostrar_estado(&s);
+1372 |             modo_liberar(&s);
+1373 |             mostrar_estado(&s);
+1374 |             break;
+1375 |         case 3:
+1376 |             modo_auto(&s);
+1377 |             break;
+1378 |         case 4:
+1379 |             modo_menu(&s);
+1380 |             break;
+1381 |         case 5:
+1382 |             modo_fork(&s, argc, argv);
+1383 |             break;
+1384 |         default:
+1385 |             uso(argv[0]);
+1386 |             sistema_destruir(&s);
+1387 |             return 1;
+1388 |     }
+1389 | 
+1390 |     sistema_destruir(&s);
+1391 |     return 0;
+1392 | }
 ```
 
 ## 2. Funciones propias
@@ -1727,12 +1739,12 @@ Las 50 funciones definidas en el archivo, en orden de aparicion. El numero entre
 ### `static int ejecutar_binario(Sistema *s, int argc, char **argv, int start)` (linea 1075)
 
 
-- Proposito: Valida, reserva memoria y lanza un binario ELF real con `fork` + `execv`.
+- Proposito: Valida, reserva memoria y lanza un binario ELF real con `fork` + `execv`, aislando la E/S del hijo para que no interfiera con el simulador.
 - Parametros: `s`: sistema; `argc`/`argv`: argumentos; `start`: índice del primero usado como ruta.
 - Retorno: `int`: `0` si el proceso se lanzó y registró, `-1` ante cualquier error.
-- Papel concreto: Comprueba `es_ejecutable` y `validar_elf`, calcula páginas, verifica que existan marcos libres y ranura (carga atómica: sin marcos no hay `fork`), prepara `args`, obtiene `ticks` aleatorios, hace `fork`; el hijo ejecuta `execv` y `_exit(127)`, el padre registra con `agregar_proceso_real` e imprime `[+] Proceso [X] (PID ...) cargado`.
+- Papel concreto: Comprueba `es_ejecutable` y `validar_elf`, calcula páginas, verifica que existan marcos libres y ranura (carga atómica: sin marcos no hay `fork`), prepara `args`, obtiene `ticks` aleatorios y hace `fork`. En la rama del hijo, antes de `execv`, cierra el descriptor `fd`, abre `/dev/null` con `O_RDWR` y redirige con `dup2` los descriptores `STDIN_FILENO`, `STDOUT_FILENO` y `STDERR_FILENO` hacia él (cerrando el descriptor sobrante si es mayor que `STDERR_FILENO`); así el binario no roba las teclas que el padre leerá con `select`/`fgets` ni ensucia el mapa con su propia salida. `execv(ruta, args)` ejecuta el ELF real y solo si falla se imprime `perror` y se llama a `_exit(127)`. El padre registra con `agregar_proceso_real` e imprime `[+] Proceso [X] (PID ...) cargado`.
 
-### `static int reapear_hijos(Sistema *s)` (linea 1149)
+### `static int reapear_hijos(Sistema *s)` (linea 1161)
 
 
 - Proposito: Recolecta hijos terminados sin bloquear y anota su tiempo real.
@@ -1740,7 +1752,7 @@ Las 50 funciones definidas en el archivo, en orden de aparicion. El numero entre
 - Retorno: `int`: `1` si hubo cambios, `0` en caso contrario.
 - Papel concreto: Bucle con `waitpid(-1, &estado, WNOHANG)`; para cada PID conocido marca `terminado = 1` y calcula `tiempo_real = ahora_segundos() - inicio_seg`.
 
-### `static void procesar_tick(Sistema *s)` (linea 1165)
+### `static void procesar_tick(Sistema *s)` (linea 1177)
 
 
 - Proposito: Hace avanzar el reloj global un tick y descuenta la vida de los procesos.
@@ -1748,7 +1760,7 @@ Las 50 funciones definidas en el archivo, en orden de aparicion. El numero entre
 - Retorno: `void`.
 - Papel concreto: Incrementa `tick_global`, imprime `[RELOJ] Tick #N completado (DURACION_TICK segundos transcurridos)`, decrementa `ticks_restantes` de cada ranura activa y, al llegar a cero, envía `SIGTERM`, espera al hijo si hace falta y llama a `liberar_slot`.
 
-### `static void terminar_todos(Sistema *s)` (linea 1188)
+### `static void terminar_todos(Sistema *s)` (linea 1200)
 
 
 - Proposito: Termina todos los hijos reales y limpia por completo las tablas y marcos.
@@ -1756,14 +1768,14 @@ Las 50 funciones definidas en el archivo, en orden de aparicion. El numero entre
 - Retorno: `void`.
 - Papel concreto: Para cada ranura activa con `pid > 0` envía `SIGTERM` y hace `waitpid`; luego invoca `sistema_limpiar` e imprime `[OK] Procesos terminados, tablas de paginas y marcos liberados.`
 
-### `static void lanzar_token(Sistema *s, const char *token)` (linea 1202)
+### `static void lanzar_token(Sistema *s, const char *token)` (linea 1214)
 
 - Proposito: Resolver y lanzar un token tecleado en el modo 5, por nombre desde `$PATH` o por ruta directa.
 - Parametros: `s`: sistema donde se carga el proceso; `token`: nombre o ruta del ejecutable.
 - Retorno: `void`; no lanza nada si es builtin o si el nombre no se resuelve.
 - Papel concreto: si `strchr(token, '/') == NULL` comprueba `es_builtin` y `resolver_comando` (avisando `No encontrado en $PATH` si hace falta); si el token contiene `/` lo usa tal cual. Prepara `args[0] = ruta`, `args[1] = NULL` y delega en `ejecutar_binario(s, 1, args, 0)`. Es el punto por el que pasan `ls`, `cd`, `noexiste` y las rutas absolutas.
 
-### `void modo_fork(Sistema *s, int argc, char **argv)` (linea 1223)
+### `void modo_fork(Sistema *s, int argc, char **argv)` (linea 1235)
 
 
 - Proposito: Modo 5: carga real de ELF con interfaz no bloqueante y reloj de ticks.
@@ -1771,7 +1783,7 @@ Las 50 funciones definidas en el archivo, en orden de aparicion. El numero entre
 - Retorno: `void`.
 - Papel concreto: Instala señales con `configurar_senales`, inicializa `srand`, carga las rutas iniciales, muestra el mapa y entra en un bucle con `select(STDIN_FILENO + 1, ..., DURACION_TICK)`: si expira llama a `procesar_tick`, si hay entrada atiende `e`, `v`, `l`/`mapa`, `t`, `q`/`salir`/`exit` o rutas directas, y al salir ejecuta `terminar_todos`.
 
-### `void uso(const char *prog)` (linea 1327)
+### `void uso(const char *prog)` (linea 1339)
 
 
 - Proposito: Imprime en stderr el uso y la lista de opciones del programa.
@@ -1779,7 +1791,7 @@ Las 50 funciones definidas en el archivo, en orden de aparicion. El numero entre
 - Retorno: `void`.
 - Papel concreto: Usa `fprintf(stderr, ...)` para documentar las opciones 1–5, el ejemplo con dos binarios y los comandos internos del modo 5.
 
-### `int main(int argc, char **argv)` (linea 1342)
+### `int main(int argc, char **argv)` (linea 1354)
 
 
 - Proposito: Punto de entrada: valida argumentos, inicializa el sistema y despacha el modo solicitado.
@@ -1789,7 +1801,7 @@ Las 50 funciones definidas en el archivo, en orden de aparicion. El numero entre
 
 ## 3. Funciones del sistema
 
-Las 56 funciones, macros y tipos nativos que aparecen en el codigo, en orden alfabetico. Para cada uno se indica cabecera, proposito, parametros, retorno y uso concreto.
+Las 57 funciones, macros y tipos nativos que aparecen en el codigo, en orden alfabetico. Para cada uno se indica cabecera, proposito, parametros, retorno y uso concreto.
 
 ### `DIR`
 
@@ -1888,7 +1900,7 @@ Las 56 funciones, macros y tipos nativos que aparecen en el codigo, en orden alf
 - Proposito: Cierra un descriptor de archivo.
 - Parametros: `fd`: descriptor a cerrar.
 - Retorno: `int`: `0` si tiene éxito, `-1` si falla.
-- Uso: Se usa en cada ruta de error de `validar_elf`, al terminar `cargar_pendientes`, en el hijo antes de `execv` y en `ejecutar_binario` tras la carga.
+- Uso: Se usa en cada ruta de error de `validar_elf`, al terminar `cargar_pendientes`, en el hijo antes de `execv` (tanto el `fd` del ELF como el descriptor sobrante de `/dev/null`) y en `ejecutar_binario` tras la carga.
 
 ### `closedir`
 
@@ -1908,6 +1920,16 @@ Las 56 funciones, macros y tipos nativos que aparecen en el codigo, en orden alf
 - Uso: `struct dirent *entrada` en `inicializar_catalogo`; cada `entrada->d_name` se filtra y se guarda en el catalogo.
 
 
+### `dup2()`
+
+
+- Cabecera: `<unistd.h>`.
+- Proposito: Duplica un descriptor de archivo en otro descriptor concreto, cerrando antes el destino si estaba abierto; permite redirigir la entrada o salida estándar.
+- Parametros: `oldfd`: descriptor de origen (el de `/dev/null` en el hijo); `newfd`: descriptor de destino (`STDIN_FILENO`, `STDOUT_FILENO` o `STDERR_FILENO`).
+- Retorno: `int`: `newfd` si tiene éxito, `-1` si falla (se conserva `errno`).
+- Uso: En la rama del hijo de `ejecutar_binario`, antes de `execv`, `dup2(devnull, STDIN_FILENO)`, `dup2(devnull, STDOUT_FILENO)` y `dup2(devnull, STDERR_FILENO)` aíslan al binario: `cat` no se come las teclas posteriores (`dir`, `pwd`, ...) y su salida no ensucia el mapa del simulador.
+
+
 ### `execv()`
 
 
@@ -1915,7 +1937,7 @@ Las 56 funciones, macros y tipos nativos que aparecen en el codigo, en orden alf
 - Proposito: Sustituye la imagen del proceso actual por el binario indicado.
 - Parametros: `ruta`: binario; `args`: vector de argumentos terminado en `NULL`.
 - Retorno: `int`: solo retorna `-1` si falla (en éxito no vuelve).
-- Uso: El hijo de `ejecutar_binario` ejecuta de verdad el ELF solicitado; es la ejecución real conservada respecto de la referencia.
+- Uso: El hijo de `ejecutar_binario` ejecuta de verdad el ELF solicitado, después de aislar su E/S con `/dev/null` y `dup2`; es la ejecución real conservada respecto de la referencia.
 
 ### `exit()`
 
@@ -2041,7 +2063,7 @@ Las 56 funciones, macros y tipos nativos que aparecen en el codigo, en orden alf
 - Proposito: Abre un archivo y devuelve un descriptor.
 - Parametros: `ruta`, `O_RDONLY`.
 - Retorno: `int`: descriptor, o `-1` si falla.
-- Uso: En `validar_elf` y en `cargar_pendientes` para volver a leer las páginas pendientes.
+- Uso: En `validar_elf` y en `cargar_pendientes` para volver a leer las páginas pendientes; también en la rama del hijo de `ejecutar_binario`, que abre `/dev/null` con `O_RDWR` para redirigir su E/S antes de `execv`.
 
 ### `opendir`
 

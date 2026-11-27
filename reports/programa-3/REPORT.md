@@ -2,10 +2,10 @@
 
 ## 1. Portada
 
-- **Fuente documentada:** `programs/program-3.c` — **1380 líneas** (compilado sin advertencias con `gcc -O2 -Wall -Wextra` y ejecutado para este reporte).
+- **Fuente documentada:** `programs/program-3.c` — **1392 líneas** (compilado sin advertencias con `gcc -O2 -Wall -Wextra` y ejecutado para este reporte).
 - **Tema:** administración de memoria y paginación con marcos reales, procesos simulados y carga de binarios ELF.
 - **Modos:** 1 (crear), 2 (liberar), 3 (demo automática), 4 (menú interactivo) y 5 (carga real con `fork`/`execv` y reloj de ticks).
-- **Verificación:** salida real de una corrida del modo 5 recogida en `/tmp/opencode/p3_max_out.txt` y reproducida (recortada) en la sección 7.
+- **Verificación:** salida real de una corrida del modo 5 recogida en `/tmp/opencode/p3_io_out.txt` y reproducida (recortada) en la sección 7.
 - **Estado del código:** versión final que combina la implementación propia con el código de referencia, conservando `execv` real y el catálogo automático de ejecutables de `$PATH`. La memoria simulada es ahora el **mayor bloque que `malloc` acepta** (14.91 GiB en la corrida), calculado en tiempo de ejecución como en los programas 2 y 6, con metadatos dinámicos y limpieza por marcos ocupados.
 
 ## 2. Objetivo
@@ -386,56 +386,81 @@ Ya no existe `TOTAL_FRAMES`: el número de marcos lo fija la variable global `to
 
 #### `ejecutar_binario()`
 
-**Líneas 1075–1146.** Propósito: validar, reservar memoria y lanzar un binario ELF real con `fork` + `execv`.
+**Líneas 1075–1158.** Propósito: validar, reservar memoria y lanzar un binario ELF real con `fork` + `execv`, con la E/S del hijo aislada del simulador.
 - **Parámetros:** `Sistema *s`, `int argc`, `char **argv`, `int start`.
 - **Retorno:** `int`, `0` si se lanzó y registró, `-1` ante cualquier error.
-- **Papel concreto:** llama a `es_ejecutable` y `validar_elf`, calcula `paginas = ceil(tamano / 4096)`, comprueba marcos libres y ranura (**carga atómica: sin recursos no hay `fork`**), prepara `args`, obtiene `ticks`, hace `fork`; el hijo ejecuta `execv` y `_exit(127)`, y el padre registra con `agregar_proceso_real` antes de imprimir `[+] Proceso [A] (PID ...) cargado`.
+- **Papel concreto:** llama a `es_ejecutable` y `validar_elf`, calcula `paginas = ceil(tamano / 4096)`, comprueba marcos libres y ranura (**carga atómica: sin recursos no hay `fork`**), prepara `args`, obtiene `ticks`, hace `fork`; el hijo aísla su E/S y ejecuta `execv` (o `perror` + `_exit(127)` si falla), y el padre registra con `agregar_proceso_real` antes de imprimir `[+] Proceso [A] (PID ...) cargado`.
+
+**Rama del hijo (fragmento real del código, líneas 1126–1143):**
+
+```c
+    if (hijo == 0) {
+        int devnull;
+
+        close(fd);
+        /* El binario no debe robar las teclas del simulador ni ensuciar
+         * el mapa con su propia salida: se aísla su E/S antes de execv. */
+        devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
+        execv(ruta, args);
+        perror("execv");
+        _exit(127);
+    }
+```
+
+**Bug corregido y solución.** Antes de este bloque los hijos heredaban `stdin`/`stdout`/`stderr` del simulador: `execv("cat")` dejaba a `cat` leyendo del mismo terminal que `modo_fork` vigila con `select`, de modo que `cat` se comía las teclas posteriores (`dir`, `pwd`, ...) y su propia salida se mezclaba con el mapa de marcos. Por eso una secuencia `ls`, `cat`, `dir`, `pwd`, `q` no llegaba a cargar los cuatro procesos. Ahora el hijo cierra el `fd` del ELF que solo necesita el padre, abre `/dev/null` con `open(..., O_RDWR)` y redirige sus tres descriptores estándar con `dup2` antes de `execv`; el descriptor sobrante se cierra si es mayor que `STDERR_FILENO`. Así el binario **sigue siendo el ELF real ejecutado por `execv`**, pero ya no roba entradas ni contamina la salida: el padre conserva el `stdin` para sus comandos y el mapa queda limpio. La descarga de páginas no depende del hijo: el padre sigue copiándolas con `pread` y la vida de cada proceso continúa contándose por ticks en `procesar_tick`.
 
 #### `reapear_hijos()`
 
-**Líneas 1149–1162.** Propósito: recolectar hijos terminados sin bloquear y anotar su tiempo real.
+**Líneas 1161–1174.** Propósito: recolectar hijos terminados sin bloquear y anotar su tiempo real.
 - **Parámetros:** `Sistema *s`.
 - **Retorno:** `int`, `1` si hubo cambios, `0` si no.
 - **Papel concreto:** bucle `waitpid(-1, &estado, WNOHANG)`; para PIDs conocidos marca `terminado = 1` y calcula `tiempo_real = ahora_segundos() - inicio_seg`.
 
 #### `procesar_tick()`
 
-**Líneas 1165–1185.** Propósito: avanzar el reloj global un tick y descontar la vida de los procesos.
+**Líneas 1177–1197.** Propósito: avanzar el reloj global un tick y descontar la vida de los procesos.
 - **Parámetros:** `Sistema *s`.
 - **Retorno:** `void`.
 - **Papel concreto:** incrementa `tick_global`, imprime `[RELOJ] Tick #N completado (DURACION_TICK segundos transcurridos)`, decrementa `ticks_restantes` de cada ranura activa y, al llegar a cero, envía `SIGTERM`, hace `waitpid` si el hijo sigue vivo y llama a `liberar_slot`.
 
 #### `terminar_todos()`
 
-**Líneas 1188–1199.** Propósito: terminar todos los hijos reales y limpiar tablas y marcos.
+**Líneas 1200–1211.** Propósito: terminar todos los hijos reales y limpiar tablas y marcos.
 - **Parámetros:** `Sistema *s`.
 - **Retorno:** `void`.
 - **Papel concreto:** para cada ranura activa con `pid > 0` envía `SIGTERM` y espera con `waitpid`; después invoca `sistema_limpiar` e imprime `[OK] Procesos terminados, tablas de paginas y marcos liberados.`
 
 #### `lanzar_token()`
 
-**Líneas 1202–1221.** Propósito: resolver y lanzar un token del modo 5, por nombre desde `$PATH` o por ruta directa.
+**Líneas 1214–1233.** Propósito: resolver y lanzar un token del modo 5, por nombre desde `$PATH` o por ruta directa.
 - **Parámetros:** `Sistema *s`, `const char *token` (nombre o ruta).
 - **Retorno:** `void`; no lanza nada si es builtin o si el nombre no se resuelve.
 - **Papel concreto:** si `strchr(token, '/') == NULL` descarta builtins con `es_builtin` y usa `resolver_comando` (avisando `[!] No encontrado en $PATH: ...` si falta); si contiene `/` lo usa directamente. Prepara `args[0] = ruta`, `args[1] = NULL` y llama a `ejecutar_binario(s, 1, args, 0)`. Por aquí pasan `ls`, `cd`, `noexiste`, `e /bin/sleep 5` y las rutas absolutas.
 
 #### `modo_fork()`
 
-**Líneas 1223–1325.** Propósito: modo 5, carga real con interfaz no bloqueante y reloj de ticks.
+**Líneas 1235–1337.** Propósito: modo 5, carga real con interfaz no bloqueante y reloj de ticks.
 - **Parámetros:** `Sistema *s`, `int argc`, `char **argv` (rutas iniciales).
 - **Retorno:** `void`.
 - **Papel concreto:** instala señales con `configurar_senales`, siembra `srand(time(NULL) ^ getpid())`, carga las rutas iniciales, dibuja el mapa y entra en `select(STDIN_FILENO + 1, ..., DURACION_TICK)`: timeout → `procesar_tick` + `imprimir_mapa_memoria`; entrada → comandos `e`, `v`, `l`/`mapa`, `t`, `q`/`salir`/`exit` o rutas directas; al salir, `terminar_todos` y el mensaje final `Saliendo del modo fork...`.
 
 #### `uso()`
 
-**Líneas 1327–1340.** Propósito: imprimir la ayuda en `stderr`.
+**Líneas 1339–1352.** Propósito: imprimir la ayuda en `stderr`.
 - **Parámetros:** `const char *prog`.
 - **Retorno:** `void`.
 - **Papel concreto:** documenta las opciones 1–5, el ejemplo con dos binarios y los comandos internos del modo 5, indicando el valor actual de `DURACION_TICK`.
 
 #### `main()`
 
-**Líneas 1342–1380.** Propósito: punto de entrada y despacho de modos.
+**Líneas 1354–1392.** Propósito: punto de entrada y despacho de modos.
 - **Parámetros:** `int argc`, `char **argv` (`argv[1]` es la opción).
 - **Retorno:** `int`, `0` en salida normal, `1` si faltan argumentos o la opción no existe.
 - **Papel concreto:** sin argumentos imprime `uso` y devuelve `1`; con argumentos llama a `sistema_init`, conmuta sobre `atoi(argv[1])` (1 crear, 2 liberar, 3 auto, 4 menú, 5 fork), muestra `uso` en el caso por defecto y siempre finaliza con `sistema_destruir`.
@@ -446,21 +471,21 @@ Cada proceso posee su propia `tabla_paginas`, una lista enlazada de `EntradaPagi
 
 La asignación es *first-fit*: `buscar_marco_libre` (400–407) devuelve el primer índice con `-1` recorriendo `total_frames`, y `asignar_memoria` (468–480) lo usa para completar los bloques de los procesos simulados, omitiendo los procesos reales (que se cargan con `pread`). `contar_marcos_libres` (385–394) es la vista agregada que hace posible la carga atómica, y `buscar_slot_libre` (493–500) limita el número de procesos a 26, con etiquetas `'A'`..`'Z'`.
 
-### 5.6 Validación ELF y carga atómica (líneas 921–970 y 1075–1146)
+### 5.6 Validación ELF y carga atómica (líneas 921–970 y 1075–1158)
 
 `es_ejecutable` (921–929) exige archivo regular y permiso `X_OK`. `validar_elf` (932–970) abre con `O_RDONLY`, comprueba el tamaño mínimo de `Elf64_Ehdr`, lee `EI_NIDENT` bytes, verifica la magia `ELFMAG` (`7f 45 4c 46`) y rebobina el descriptor para que `pread` pueda leer desde el offset cero.
 
-La carga es **atómica** en `ejecutar_binario` (1075–1146): se calculan las páginas necesarias y se comparan con `contar_marcos_libres` (ahora sobre millones de marcos); además se exige una ranura libre. Solo después de ambas comprobaciones se llama a `fork()`. El hijo cierra el descriptor, ejecuta `execv(ruta, args)` y, si falla, imprime `perror` y `_exit(127)`. El padre registra el proceso con `agregar_proceso_real` (1015–1052) y copia **todas** las páginas con `cargar_pagina` (973–990) antes de imprimir `[+] Proceso [A] ...`. Si el registro falla, el hijo se termina con `SIGTERM` y se espera con `waitpid`; nunca queda memoria a medias.
+La carga es **atómica** en `ejecutar_binario` (1075–1158): se calculan las páginas necesarias y se comparan con `contar_marcos_libres` (ahora sobre millones de marcos); además se exige una ranura libre. Solo después de ambas comprobaciones se llama a `fork()`. El hijo cierra el descriptor del ELF, abre `/dev/null` y redirige `stdin`, `stdout` y `stderr` con `dup2` antes de ejecutar `execv(ruta, args)`; si falla, imprime `perror` y `_exit(127)`. Ese aislamiento evita que el binario robe las teclas del simulador o ensucie el mapa con su salida. El padre registra el proceso con `agregar_proceso_real` (1015–1052) y copia **todas** las páginas con `cargar_pagina` (973–990) antes de imprimir `[+] Proceso [A] ...`. Si el registro falla, el hijo se termina con `SIGTERM` y se espera con `waitpid`; nunca queda memoria a medias.
 
-### 5.7 Reloj de ticks, señales y limpieza (líneas 113–125 y 1165–1199)
+### 5.7 Reloj de ticks, señales y limpieza (líneas 113–125 y 1177–1211)
 
-`configurar_senales` (113–125) instala `manejador_sigint` (108–111) con `sigaction` y sin `SA_RESTART`. El manejador solo escribe la bandera `volatile sig_atomic_t terminar_simulacion` (línea 47); `select` devuelve `EINTR`, y `modo_fork` (1223–1325) rompe el bucle y llama a `terminar_todos` (1188–1199). El EOF de `fgets` marca la misma bandera, por lo que `Ctrl+D` y `Ctrl+C` siguen el mismo camino de salida.
+`configurar_senales` (113–125) instala `manejador_sigint` (108–111) con `sigaction` y sin `SA_RESTART`. El manejador solo escribe la bandera `volatile sig_atomic_t terminar_simulacion` (línea 47); `select` devuelve `EINTR`, y `modo_fork` (1235–1337) rompe el bucle y llama a `terminar_todos` (1200–1211). El EOF de `fgets` marca la misma bandera, por lo que `Ctrl+D` y `Ctrl+C` siguen el mismo camino de salida.
 
-Cada vencimiento de `select` (`tv_sec = DURACION_TICK`) ejecuta `procesar_tick` (1165–1185): incrementa `tick_global`, imprime `[RELOJ] Tick #N completado ...`, decrementa `ticks_restantes` de cada ranura activa y libera las que llegan a cero. Las vidas se eligen en `duracion_aleatoria` (917–919) entre 10 y 24 ticks. `barra_progreso` (506–516) e `imprimir_mapa_memoria` (519–562) traducen esos contadores a la barra `[#---]` y al porcentaje sobre `total_frames`.
+Cada vencimiento de `select` (`tv_sec = DURACION_TICK`) ejecuta `procesar_tick` (1177–1197): incrementa `tick_global`, imprime `[RELOJ] Tick #N completado ...`, decrementa `ticks_restantes` de cada ranura activa y libera las que llegan a cero. Las vidas se eligen en `duracion_aleatoria` (917–919) entre 10 y 24 ticks. `barra_progreso` (506–516) e `imprimir_mapa_memoria` (519–562) traducen esos contadores a la barra `[#---]` y al porcentaje sobre `total_frames`.
 
 La inicialización incorpora ahora `physical_ram` (253–260), `se_puede` (263–273) y `buscar_maximo` (276–287), que fijan el tamaño del buffer antes de cualquier proceso. Al salir, `terminar_todos` mata y espera a los hijos reales; `sistema_limpiar` (353–367) devuelve marcos y tablas a su estado inicial limpiando solo los marcos ocupados desde `liberar_tabla_paginas`, y `sistema_destruir` (369–382) libera el buffer y los cinco arreglos de metadatos antes del `return` de `main`.
 
-### 5.8 Funciones del sistema (56 entre funciones, macros y tipos)
+### 5.8 Funciones del sistema (57 entre funciones, macros y tipos)
 
 #### `DIR`
 
@@ -550,7 +575,7 @@ La inicialización incorpora ahora `physical_ram` (253–260), `se_puede` (263�
 - **Propósito:** cerrar un descriptor.
 - **Parámetros:** `fd`.
 - **Retorno:** `0` o `-1`.
-- **Uso:** en las rutas de error de `validar_elf`, al terminar `cargar_pendientes`, en el hijo y en `ejecutar_binario`.
+- **Uso:** en las rutas de error de `validar_elf`, al terminar `cargar_pendientes`, en el hijo de `ejecutar_binario` (el `fd` del ELF y el descriptor sobrante de `/dev/null`) y en el padre tras la carga.
 
 #### `closedir()`
 
@@ -570,13 +595,21 @@ La inicialización incorpora ahora `physical_ram` (253–260), `se_puede` (263�
 - **Retorno:** no aplica; `readdir` devuelve `struct dirent *`.
 - **Uso:** `struct dirent *entrada` en `inicializar_catalogo`; cada `entrada->d_name` se filtra y se guarda en el catalogo.
 
+#### `dup2()`
+
+- **Cabecera:** `<unistd.h>` (requerimiento POSIX; ya disponible con `_POSIX_C_SOURCE 200809L`).
+- **Propósito:** duplicar un descriptor de archivo en otro descriptor concreto, cerrando el destino si ya estaba abierto; es la llamada estándar para redirigir la entrada o la salida.
+- **Parámetros:** `oldfd`: descriptor de origen (el de `/dev/null` en el hijo); `newfd`: descriptor de destino (`STDIN_FILENO`, `STDOUT_FILENO` o `STDERR_FILENO`).
+- **Retorno:** `int`: el propio `newfd` si tiene éxito, `-1` si falla (con `errno` indicando el error).
+- **Uso:** concreto en la rama del hijo de `ejecutar_binario` (líneas 1134–1136): `dup2(devnull, STDIN_FILENO)`, `dup2(devnull, STDOUT_FILENO)` y `dup2(devnull, STDERR_FILENO)` antes de `execv`. Así `cat` no consume las teclas posteriores que el padre leerá con `select`/`fgets` y su salida no se mezcla con el mapa de marcos.
+
 #### `execv()`
 
 - **Cabecera:** `<unistd.h>`.
 - **Propósito:** reemplazar la imagen del proceso por el binario indicado.
 - **Parámetros:** `ruta`, `args`.
 - **Retorno:** `-1` si falla; en éxito no retorna.
-- **Uso:** en el hijo de `ejecutar_binario`; es la ejecución real conservada.
+- **Uso:** en el hijo de `ejecutar_binario`, después de aislar su E/S con `/dev/null` y `dup2`; es la ejecución real conservada.
 
 #### `exit()`
 
@@ -687,9 +720,9 @@ La inicialización incorpora ahora `physical_ram` (253–260), `se_puede` (263�
 
 - **Cabecera:** `<fcntl.h>`.
 - **Propósito:** abrir un archivo y devolver su descriptor.
-- **Parámetros:** `ruta`, `O_RDONLY`.
+- **Parámetros:** `ruta`, `O_RDONLY` para el ELF; `/dev/null` con `O_RDWR` en el hijo.
 - **Retorno:** fd o `-1`.
-- **Uso:** en `validar_elf` y `cargar_pendientes`.
+- **Uso:** en `validar_elf` y `cargar_pendientes`, y en la rama del hijo de `ejecutar_binario` para abrir `/dev/null` y redirigir su E/S con `dup2` antes de `execv`.
 
 #### `opendir()`
 
@@ -967,27 +1000,27 @@ La inicialización incorpora ahora `physical_ram` (253–260), `se_puede` (263�
 | 40 | `cargar_pendientes` | 993–1012 | Carga páginas pendientes del proceso real |
 | 41 | `agregar_proceso_real` | 1015–1052 | Registra el hijo y copia sus páginas |
 | 42 | `dividir_comandos` | 1055–1072 | Tokeniza la línea de comandos |
-| 43 | `ejecutar_binario` | 1075–1146 | Carga atómica y `fork` + `execv` |
-| 44 | `reapear_hijos` | 1149–1162 | `waitpid(WNOHANG)` y tiempo real |
-| 45 | `procesar_tick` | 1165–1185 | Descuenta ticks y libera al llegar a cero |
-| 46 | `terminar_todos` | 1188–1199 | Mata hijos y limpia todo |
-| 47 | `lanzar_token` | 1202–1221 | Resuelve por nombre o ruta y delega en `ejecutar_binario` |
-| 48 | `modo_fork` | 1223–1325 | Modo 5: `select`, comandos y reloj |
-| 49 | `uso` | 1327–1340 | Ayuda en `stderr` |
-| 50 | `main` | 1342–1380 | Despacha modos y libera al salir |
+| 43 | `ejecutar_binario` | 1075–1158 | Carga atómica, `fork` + `execv` y E/S del hijo aislada con `/dev/null` y `dup2` |
+| 44 | `reapear_hijos` | 1161–1174 | `waitpid(WNOHANG)` y tiempo real |
+| 45 | `procesar_tick` | 1177–1197 | Descuenta ticks y libera al llegar a cero |
+| 46 | `terminar_todos` | 1200–1211 | Mata hijos y limpia todo |
+| 47 | `lanzar_token` | 1214–1233 | Resuelve por nombre o ruta y delega en `ejecutar_binario` |
+| 48 | `modo_fork` | 1235–1337 | Modo 5: `select`, comandos y reloj |
+| 49 | `uso` | 1339–1352 | Ayuda en `stderr` |
+| 50 | `main` | 1354–1392 | Despacha modos y libera al salir |
 
 ### 5.10 Catálogo, resolución por nombre y ruta completa
 
 Al entrar en el modo 5, `modo_fork` llama una sola vez a `inicializar_catalogo` (155–207). El catálogo es una tabla de pares `nombre -> ruta` (`EntradaCatalogo`, líneas 86–89) con un máximo de `MAX_CATALOGO 4096` entradas. Se recorre `$PATH` con `strtok_r` en el orden original; para cada directorio se aceptan solo archivos regulares (`S_ISREG`), ejecutables (`access(X_OK)`) con magia ELF (`archivo_es_elf`). `catalogo_tiene` (128–136) descarta cualquier nombre ya visto, por lo que **se conserva el primer `match` en orden de `$PATH`**: si `/usr/bin` aparece antes que `/bin`, `ls` se resuelve a `/usr/bin/ls`, tal como muestra la corrida real.
 
-Cuando el usuario teclea un nombre suelto, `lanzar_token` (1202–1221) mira si contiene `/`. Si no lo contiene, comprueba primero `es_builtin` (237–250): `cd`, `alias`, `export`, `source`, `history`, `jobs`, `fg`, `bg`, `wait`, `read`, `set`, `shift`, `trap`, `umask`, `unset`, `times`, `exit` y `salir` son internos del shell y no tienen archivo en disco, así que se avisa `[!] 'cd' es un comando interno del shell, no tiene ejecutable en disco.` En segundo lugar llama a `resolver_comando` (210–218); si no hay ruta, imprime `[!] No encontrado en $PATH: noexiste`. Si hay ruta, o si el token ya incluye `/` (por ejemplo `e /bin/sleep 5`), se usa directamente como argumento de `ejecutar_binario`.
+Cuando el usuario teclea un nombre suelto, `lanzar_token` (1214–1233) mira si contiene `/`. Si no lo contiene, comprueba primero `es_builtin` (237–250): `cd`, `alias`, `export`, `source`, `history`, `jobs`, `fg`, `bg`, `wait`, `read`, `set`, `shift`, `trap`, `umask`, `unset`, `times`, `exit` y `salir` son internos del shell y no tienen archivo en disco, así que se avisa `[!] 'cd' es un comando interno del shell, no tiene ejecutable en disco.` En segundo lugar llama a `resolver_comando` (210–218); si no hay ruta, imprime `[!] No encontrado en $PATH: noexiste`. Si hay ruta, o si el token ya incluye `/` (por ejemplo `e /bin/sleep 5`), se usa directamente como argumento de `ejecutar_binario`.
 
 El comando `bin <nombre>` invoca `listar_coincidencias` (221–234) y muestra todas las rutas guardadas para ese nombre junto con `  N ruta(s) encontrada(s).` En la corrida, `bin ls` devuelve `/usr/bin/ls` y `1 ruta(s) encontrada(s).`, coherente con la regla de primer `match`.
 
 La ruta resuelta no solo se usa para `execv`: `agregar_proceso_real` (1015–1052) la guarda en `p->ruta`, e `imprimir_mapa_memoria` (519–562) la añade al final de la línea de cada proceso activo. Por eso el mapa muestra textualmente:
 
 ```text
-  [A] PID:200007 | Pags: 35 | [####################] 19/19 ticks | real 0.000 s | ls -> /usr/bin/ls
+  [A] PID:221979 | Pags: 35 | [####################] 10/10 ticks | real 0.006 s | ls -> /usr/bin/ls
 ```
 
 Esa línea `ls -> /usr/bin/ls` es la prueba visible de que el nombre tecleado se resolvió desde `$PATH` y de que los 35 marcos del proceso `A` provienen de `/usr/bin/ls`.
@@ -996,7 +1029,7 @@ Esa línea `ls -> /usr/bin/ls` es la prueba visible de que el nombre tecleado se
 
 `sistema_init` reserva unos **15 GiB de espacio de direcciones virtual** (`calloc(16008581120, 1)`) y unos 3908345 marcos de metadatos (~125 MB de punteros y contadores si se tocan todos). Linux acepta esa reserva gracias al *overcommit*: `malloc`/`calloc` devuelven un puntero válido sin respaldar físicamente todas las páginas; las páginas se asignan solo cuando se escriben (*demand paging*).
 
-Por eso la corrida arranca con `[+] Buffer maximo reservado: 16008581120 bytes (14.91 GiB)` y, sin embargo, el **RSS real observado fue de unos 98 MB**: se tocan únicamente las páginas de los dos binarios copiados (`ls`, 35 páginas; `cat`, 10 páginas) y los arreglos de metadatos que se inicializan. El bucle que marca los marcos como libres escribe en `marcos`, `offset`, `bytes`, `pagina_virtual` y `etiqueta`, pero **no** recorre el buffer de 15 GiB. De hecho, `sistema_limpiar` eliminó el `memset` de todo el buffer: solo `liberar_tabla_paginas` pone a cero los 4096 bytes de los marcos efectivamente ocupados. Así el simulador dispone de millones de marcos sin consumir gigabytes de RAM real.
+Por eso la corrida arranca con `[+] Buffer maximo reservado: 16008581120 bytes (14.91 GiB)` y, sin embargo, el **RSS real observado fue de unos 98 MB**: se tocan únicamente las páginas de los cuatro binarios copiados en la corrida (`ls`, 35 páginas; `cat`, 10; `dir`, 35; `pwd`, 9; 89 en total) y los arreglos de metadatos que se inicializan. El bucle que marca los marcos como libres escribe en `marcos`, `offset`, `bytes`, `pagina_virtual` y `etiqueta`, pero **no** recorre el buffer de 15 GiB. De hecho, `sistema_limpiar` eliminó el `memset` de todo el buffer: solo `liberar_tabla_paginas` pone a cero los 4096 bytes de los marcos efectivamente ocupados. Así el simulador dispone de millones de marcos sin consumir gigabytes de RAM real.
 
 ## 6. Diagramas de flujo
 
@@ -1147,21 +1180,15 @@ flowchart TD
 
 ## 7. Ejecución
 
-Compilación normal y compilación acelerada para pruebas (el reloj pasa de 10 s a 1 s por tick):
+Compilación normal y compilación acelerada para pruebas (el reloj pasa de 10 s a 1 s por tick) y corrida real de la secuencia `ls`, `cat`, `dir`, `pwd`, `q`:
 
 ```bash
 gcc -O2 -Wall -Wextra programs/program-3.c -o /tmp/opencode/p3-doc
 gcc -O2 -Wall -Wextra -DDURACION_TICK=1 programs/program-3.c -o /tmp/opencode/p3-doc-fast
-printf 'ls
-cat
-cd
-noexiste
-t
-q
-' | /tmp/opencode/p3-doc 5
+printf 'ls\ncat\ndir\npwd\nq\n' | /tmp/opencode/p3-doc 5 > /tmp/opencode/p3_io_out.txt
 ```
 
-Salida real de `/tmp/opencode/p3_max_out.txt` (recortada: se omiten filas repetidas de la cuadrícula y parte de la carga de páginas; PID y bytes son los de la corrida documentada):
+Salida real de `/tmp/opencode/p3_io_out.txt` (recortada: se omiten filas repetidas de la cuadrícula y la mayor parte de la carga de páginas; PID, bytes y tiempos son los de la corrida documentada):
 
 ```text
 [+] Buffer maximo reservado: 16008581120 bytes (14.91 GiB)
@@ -1178,49 +1205,59 @@ Comandos:
   t               terminar todos los procesos
   q / salir       salir
    ... (salida recortada) ...
-
-============================================================
- SIMULADOR DE PAGINACION | TICK #0 | MARCOS: 0/3908345 ocupados (0.0%)
-============================================================
-  000-015: [.][.][.][.][.][.][.][.][.][.][.][.][.][.][.][.]
-  240-255: [.][.][.][.][.][.][.][.][.][.][.][.][.][.][.][.]
-  ... (3908089 marcos mas; 3908345 en total)
-------------------------------------------------------------
- PROCESOS ACTIVOS Y TIEMPO DE VIDA RESTANTE:
-  (Ningun proceso activo en memoria en este momento)
-============================================================
 Carga en caliente activa >   [+] marco   0  <- ls  pagina 0  offset        0  4096 bytes
-  [+] marco  34  <- ls  pagina 34  offset   139264  3048 bytes
-[+] Proceso [A] (PID 200007) cargado: '/usr/bin/ls' (142312 bytes -> 35 paginas, vida 19 ticks)
+  [+] marco   1  <- ls  pagina 1  offset     4096  4096 bytes
+[+] Proceso [A] (PID 221979) cargado: '/usr/bin/ls' (142312 bytes -> 35 paginas, vida 10 ticks)
    ... (salida recortada) ...
-  [A] PID:200007 | Pags: 35 | [####################] 19/19 ticks | real 0.000 s | ls -> /usr/bin/ls
-============================================================
+  [A] PID:221979 | Pags: 35 | [####################] 10/10 ticks | real 0.000 s | ls -> /usr/bin/ls
+   ... (salida recortada) ...
 Carga en caliente activa >   [+] marco  35  <- cat  pagina 0  offset        0  4096 bytes
-  [+] marco  44  <- cat  pagina  9  offset    36864  2520 bytes
-[+] Proceso [B] (PID 200008) cargado: '/usr/bin/cat' (39384 bytes -> 10 paginas, vida 19 ticks)
+  [+] marco  36  <- cat  pagina 1  offset     4096  4096 bytes
+[+] Proceso [B] (PID 221980) cargado: '/usr/bin/cat' (39384 bytes -> 10 paginas, vida 13 ticks)
    ... (salida recortada) ...
-  [A] PID:200007 | Pags: 35 | [####################] 19/19 ticks | real 0.000 s | ls -> /usr/bin/ls
-  [B] PID:200008 | Pags: 10 | [####################] 19/19 ticks | real 0.000 s | cat -> /usr/bin/cat
-============================================================
-Carga en caliente activa > [!] 'cd' es un comando interno del shell, no tiene ejecutable en disco.
+  [A] PID:221979 | Pags: 35 | [####################] 10/10 ticks | real 0.000 s | ls -> /usr/bin/ls
+  [B] PID:221980 | Pags: 10 | [####################] 13/13 ticks | real 0.000 s | cat -> /usr/bin/cat
    ... (salida recortada) ...
-Carga en caliente activa > [!] No encontrado en $PATH: noexiste
+Carga en caliente activa >   [+] marco  45  <- dir  pagina 0  offset        0  4096 bytes
+  [+] marco  46  <- dir  pagina 1  offset     4096  4096 bytes
+[+] Proceso [C] (PID 221981) cargado: '/usr/bin/dir' (142312 bytes -> 35 paginas, vida 16 ticks)
    ... (salida recortada) ...
-Carga en caliente activa >
-[-] Proceso [A] (PID 200007 - 'ls') termino: 35 marcos liberados.
+  [A] PID:221979 | Pags: 35 | [####################] 10/10 ticks | real 0.006 s | ls -> /usr/bin/ls
+  [B] PID:221980 | Pags: 10 | [####################] 13/13 ticks | real 0.000 s | cat -> /usr/bin/cat
+  [C] PID:221981 | Pags: 35 | [####################] 16/16 ticks | real 0.000 s | dir -> /usr/bin/dir
+   ... (salida recortada) ...
+Carga en caliente activa >   [+] marco  80  <- pwd  pagina 0  offset        0  4096 bytes
+  [+] marco  81  <- pwd  pagina 1  offset     4096  4096 bytes
+[+] Proceso [D] (PID 221982) cargado: '/usr/bin/pwd' (35336 bytes -> 9 paginas, vida 22 ticks)
+   ... (salida recortada) ...
+  [A] PID:221979 | Pags: 35 | [####################] 10/10 ticks | real 0.006 s | ls -> /usr/bin/ls
+  [B] PID:221980 | Pags: 10 | [####################] 13/13 ticks | real 0.006 s | cat -> /usr/bin/cat
+  [C] PID:221981 | Pags: 35 | [####################] 16/16 ticks | real 0.000 s | dir -> /usr/bin/dir
+  [D] PID:221982 | Pags:  9 | [####################] 22/22 ticks | real 0.000 s | pwd -> /usr/bin/pwd
+   ... (salida recortada) ...
+Carga en caliente activa > 
+[-] Proceso [A] (PID 221979 - 'ls') termino: 35 marcos liberados.
 
-[-] Proceso [B] (PID 200008 - 'cat') termino: 10 marcos liberados.
+[-] Proceso [B] (PID 221980 - 'cat') termino: 10 marcos liberados.
+
+[-] Proceso [C] (PID 221981 - 'dir') termino: 35 marcos liberados.
+
+[-] Proceso [D] (PID 221982 - 'pwd') termino: 9 marcos liberados.
 [OK] Procesos terminados, tablas de paginas y marcos liberados.
 Saliendo del modo fork. Simulacion finalizada sin fugas de memoria.
 ```
 
-Lectura de la corrida: las dos primeras líneas confirman el dimensionamiento dinámico (14.91 GiB y 3908345 marcos de 4096 bytes). Teclear `ls` y `cat` sin argumentos no usa rutas escritas a mano: `lanzar_token` pregunta a `resolver_comando` y obtiene `/usr/bin/ls` y `/usr/bin/cat`; ambos se cargan y ejecutan con `fork`/`execv`, y el mapa lo hace visible con `ls -> /usr/bin/ls` y `cat -> /usr/bin/cat`. La cuadrícula se detiene en 256 marcos y añade `... (3908089 marcos mas; 3908345 en total)` para no imprimir millones de líneas. El comando `cd` no se busca en disco porque es un builtin, `noexiste` no está en el catálogo y la salida con `t`/`q` libera los 45 marcos ocupados y termina sin fugas.
+Lectura de la corrida: las tres primeras líneas confirman el dimensionamiento dinámico (14.91 GiB y 3908345 marcos de 4096 bytes) y el catálogo de 2563 ELF en 22 directorios de `$PATH`. Teclear `ls`, `cat`, `dir` y `pwd` sin escribir rutas hace que `lanzar_token` consulte `resolver_comando` y obtenga `/usr/bin/ls`, `/usr/bin/cat`, `/usr/bin/dir` y `/usr/bin/pwd`; los cuatro se cargan como procesos `[A]`…`[D]` (PIDs 221979–221982) y el mapa lo hace visible con `ls -> /usr/bin/ls`, `cat -> /usr/bin/cat`, `dir -> /usr/bin/dir` y `pwd -> /usr/bin/pwd`. Las vidas asignadas fueron 10, 13, 16 y 22 ticks, y la cuadrícula muestra 35 + 10 + 35 + 9 = 89 marcos ocupados antes de la salida; como la corrida termina antes de que venza `DURACION_TICK`, todos los mapas siguen en `TICK #0`.
+
+**Por qué antes no se cargaban los cuatro:** los hijos creados con `fork()` heredaban `stdin`/`stdout` del simulador. Al teclear `cat` justo después de `ls`, el `cat` real se quedó leyendo el mismo terminal que `modo_fork` vigila con `select`, se comía las teclas posteriores (`dir`, `pwd`, ...) y su salida se mezclaba con el mapa. Con el aislamiento de E/S del bloque hijo (`open("/dev/null", O_RDWR)` + `dup2` a los tres descriptores estándar), el `execv` sigue ejecutando el ELF de verdad, pero ya no roba entradas ni ensucia el mapa, y la descarga de páginas y la cuenta de ticks del padre continúan igual. La salida con `q` termina los cuatro hijos, libera sus 89 marcos (`[-] Proceso ... termino: N marcos liberados.`) y cierra con `[OK] Procesos terminados, tablas de paginas y marcos liberados.` y `Saliendo del modo fork. Simulacion finalizada sin fugas de memoria.`
 
 Comandos y ejemplos disponibles en el modo 5:
 
 ```text
 ls                  nombre suelto: se resuelve desde $PATH a /usr/bin/ls
 cat                 nombre suelto: se resuelve desde $PATH a /usr/bin/cat
+dir                 nombre suelto: se resuelve desde $PATH a /usr/bin/dir
+pwd                 nombre suelto: se resuelve desde $PATH a /usr/bin/pwd
 cd                  builtin del shell: avisa que no tiene ejecutable en disco
 bin ls              muestra todas las rutas del catalogo para ese nombre
 e /bin/sleep 5      carga y ejecuta un ELF por ruta con argumentos
@@ -1246,16 +1283,17 @@ También se pueden pasar binarios iniciales desde la línea de comandos: `./prog
 | Visualización del estado | Cumplido | `mostrar_estado` (565–602) y `mostrar_marco` (605–630) |
 | Liberación y reasignación | Cumplido | `liberar_slot` (668–686), `liberar_proceso` (688–702), `cargar_pendientes` (993–1012) |
 | Demo automática y menú | Cumplido | `modo_auto` (855–903), `modo_menu` (788–853) |
-| Ejecución real con `execv` | Cumplido | `fork` + `execv(ruta, args)` en `ejecutar_binario` (1075–1146) |
+| Ejecución real con `execv` | Cumplido | `fork` + `execv(ruta, args)` en `ejecutar_binario` (1075–1158) |
+| Aislamiento de E/S del hijo | Cumplido | `open("/dev/null", O_RDWR)` y `dup2` a `STDIN_FILENO`/`STDOUT_FILENO`/`STDERR_FILENO` en el hijo (1126–1143), antes de `execv`; la interfaz conserva `stdin` y el mapa queda limpio |
 | Catálogo de ejecutables de `$PATH` | Cumplido | `inicializar_catalogo` (155–207), `catalogo_tiene` (128–136), `archivo_es_elf` (139–152) |
-| Resolución por nombre y ruta completa | Cumplido | `resolver_comando` (210–218), `lanzar_token` (1202–1221), mapa en `imprimir_mapa_memoria` (519–562) |
+| Resolución por nombre y ruta completa | Cumplido | `resolver_comando` (210–218), `lanzar_token` (1214–1233), mapa en `imprimir_mapa_memoria` (519–562) |
 | Builtins y consulta `bin <nombre>` | Cumplido | `es_builtin` (237–250) y `listar_coincidencias` (221–234) |
 | Validación ELF | Cumplido | `validar_elf` (932–970): magia `ELFMAG` y tamaño mínimo |
 | Carga atómica | Cumplido | comprobación de marcos y ranura antes de `fork` (1097–1111) |
 | Copia real de páginas | Cumplido | `pread` en `cargar_pagina` (973–990), con `offset`/`bytes` y volcado `.ELF` |
-| Reloj de ticks y vidas aleatorias | Cumplido | `DURACION_TICK`, `duracion_aleatoria` (917–919), `procesar_tick` (1165–1185) |
-| Interfaz no bloqueante | Cumplido | `select` en `modo_fork` (1250–1265) y `waitpid(WNOHANG)` en `reapear_hijos` (1149–1162) |
-| Salida limpia por `SIGINT`/EOF | Cumplido | `manejador_sigint` (108–111), `configurar_senales` (113–125), `terminar_todos` (1188–1199) |
+| Reloj de ticks y vidas aleatorias | Cumplido | `DURACION_TICK`, `duracion_aleatoria` (917–919), `procesar_tick` (1177–1197) |
+| Interfaz no bloqueante | Cumplido | `select` en `modo_fork` (1263–1269) y `waitpid(WNOHANG)` en `reapear_hijos` (1161–1174) |
+| Salida limpia por `SIGINT`/EOF | Cumplido | `manejador_sigint` (108–111), `configurar_senales` (113–125), `terminar_todos` (1200–1211) |
 | Sin fugas de memoria | Cumplido | `liberar_tabla_paginas`, `sistema_limpiar` (353–367) y `sistema_destruir` (369–382) |
 
 ## 9. Conclusión
@@ -1267,6 +1305,8 @@ El dimensionamiento dinámico (physical_ram, se_puede, buscar_maximo) sustituye 
 La validación ELF y la carga atómica evitan un modo de fallo sutil del diseño anterior: un binario grande ya no se lanza a medias, porque se comprueban marcos y ranuras antes de `fork`. El reloj de ticks sustituye la espera por un plazo aleatorio en milisegundos por un modelo discreto y legible (10–24 ticks, visibles en la barra `[#---]`), sin perder la medición del tiempo real con `clock_gettime`. Finalmente, `sigaction` con una bandera `volatile sig_atomic_t` garantiza que `Ctrl+C`, EOF y el comando `q` terminen con el mismo camino de limpieza: hijos esperados, tablas liberadas, marcos a `-1`, arreglos liberados y buffer devuelto al sistema.
 
 La incorporación del catálogo cierra el círculo entre el nombre tecleado y el archivo realmente cargado: `inicializar_catalogo` recorre `$PATH` una sola vez, conserva la primera coincidencia por nombre y `lanzar_token` la reutiliza en cada comando. Los builtins se reconocen antes de buscar en disco, `bin <nombre>` permite inspeccionar el catálogo y la línea `ls -> /usr/bin/ls` del mapa convierte la resolución en algo verificable a simple vista.
+
+La última corrección cierra otro fallo de interacción real: los hijos ya no heredan los descriptores del simulador. Al abrir `/dev/null` y redirigir con `dup2` su entrada y sus dos salidas antes de `execv`, un `cat` lanzado desde el modo 5 deja de consumir las teclas siguientes y de mezclar su salida con el mapa; la secuencia `ls`, `cat`, `dir`, `pwd`, `q` carga ahora los cuatro ELF con sus rutas y libera los 89 marcos al salir. El binario ejecutado sigue siendo el original: el aislamiento afecta solo a sus descriptores, no a la validación ELF, la copia de páginas ni el reloj de ticks.
 
 ## 10. Anexo A — Comandos usados
 
@@ -1280,10 +1320,13 @@ gcc -O2 -Wall -Wextra -DDURACION_TICK=1 -o program-3-fast program-3.c  # pruebas
 ./program-3 4                         # menú interactivo
 ./program-3 5 /usr/bin/ls /bin/true   # carga real con binarios iniciales
 ./program-3 5 /bin/sleep 5            # ruta absoluta con argumentos
-./program-3 5                         # modo 5: ls, cd, bin ls, e, v, l/mapa, t, q/salir/exit
+./program-3 5                         # modo 5: ls, cat, dir, pwd, cd, bin ls, e, v, l/mapa, t, q/salir/exit
 
 # dentro del modo 5
 ls                                    # nombre resuelto desde $PATH a /usr/bin/ls
+cat                                   # nombre resuelto desde $PATH a /usr/bin/cat
+dir                                   # nombre resuelto desde $PATH a /usr/bin/dir
+pwd                                   # nombre resuelto desde $PATH a /usr/bin/pwd
 cd                                    # builtin: avisa que no tiene ejecutable en disco
 bin ls                                # todas las rutas del catalogo para ls
 e /bin/sleep 5                        # ELF por ruta con argumentos
@@ -1293,8 +1336,8 @@ v 0                                   # volcado hexadecimal del marco 0
 t                                     # terminar todos los procesos
 q                                     # salir con limpieza
 
-# prueba documentada en la sección 7 (salida en /tmp/opencode/p3_max_out.txt)
-printf 'ls\ncat\ncd\nnoexiste\nt\nq\n' | ./program-3 5
+# prueba documentada en la sección 7 (salida en /tmp/opencode/p3_io_out.txt)
+printf 'ls\ncat\ndir\npwd\nq\n' | ./program-3 5
 # reloj acelerado a 1 s por tick
 gcc -O2 -Wall -Wextra -DDURACION_TICK=1 programs/program-3.c -o /tmp/opencode/p3-doc-fast
 printf 'ls\n' | ./program-3-fast 5
@@ -1324,3 +1367,4 @@ readelf -h /usr/bin/ls | head          # comprobar la magia ELF del volcado
 | 16 | Cómo reservar la mayor memoria simulada posible sin fijar 1 MiB, como en los programas 2 y 6. Conduce a `physical_ram` con `sysconf(_SC_PHYS_PAGES)` y `sysconf(_SC_PAGE_SIZE)`. | Sí | opencode |
 | 17 | Cómo averiguar empíricamente el mayor bloque que `malloc` acepta. Conduce a `se_puede` (malloc/free de prueba) y `buscar_maximo` (búsqueda binaria hasta la RAM física). | Sí | opencode |
 | 18 | Cómo evitar que la limpieza toque gigabytes y por qué el RSS real es bajo. Conduce a la limpieza marco por marco en `liberar_tabla_paginas` y a la explicación del *overcommit* de Linux. | Sí | opencode |
+| 19 | Corregir que los hijos de `fork`/`execv` heredan `stdin`/`stdout`: `cat` se comía las teclas (`dir`, `pwd`) y ensuciaba el mapa. Conduce a abrir `/dev/null` con `O_RDWR` y redirigir los tres descriptores con `dup2` en la rama del hijo de `ejecutar_binario`, conservando `execv` real y la descarga por ticks. | Sí | opencode |

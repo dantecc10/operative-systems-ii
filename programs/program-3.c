@@ -1124,7 +1124,19 @@ static int ejecutar_binario(Sistema *s, int argc, char **argv, int start) {
         return -1;
     }
     if (hijo == 0) {
+        int devnull;
+
         close(fd);
+        /* El binario no debe robar las teclas del simulador ni ensuciar
+         * el mapa con su propia salida: se aísla su E/S antes de execv. */
+        devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
         execv(ruta, args);
         perror("execv");
         _exit(127);

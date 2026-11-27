@@ -50,6 +50,7 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
   - Crea un hijo con `fork` + `execv(ruta, args)` (ejecución real) y admite argumentos y varias rutas por línea.
   - Reloj de ticks: `DURACION_TICK = 10 s` (reducible con `-DDURACION_TICK=1`), vida aleatoria de 10–24 ticks, cuenta regresiva con barras `[#---]` en un mapa 16×16; al llegar a 0 se libera la tabla de páginas y los marcos.
   - Catálogo automático de ELF ejecutables de `$PATH`: se pueden escribir solo nombres (`ls`, `cat`) y se resuelven a la primera ruta (p. ej. `/usr/bin/ls`), que se muestra en el mapa como `ls -> /usr/bin/ls`. Comando `bin <nombre>` lista todas las coincidencias; los builtins como `cd` avisan que no tienen ejecutable en disco.
+  - Los hijos redirigen stdin/stdout/stderr a `/dev/null` antes de `execv`, para que binarios como `cat` no roben las teclas del simulador ni ensucien el mapa con su salida.
   - `waitpid(WNOHANG)` anota el tiempo real de ejecución; la descarga la decide el reloj de ticks (parte simulada, explicada en la salida).
   - `sigaction(SIGINT)` con bandera atómica y limpieza total también en EOF; sin fugas ni zombis.
 - **Nota:** los modos 1–4 (simulador interactivo) se conservan y comparten la tabla de páginas y el mapa; el modo 5 añade la carga/ejecución real.
