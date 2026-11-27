@@ -1,1523 +1,2158 @@
 # Programa 3 - Codigo completo y funciones
 
-Copia exacta de `programs/program-3.c` (1013 líneas): el bloque siguiente reproduce el archivo completo, sin recortes ni texto añadido.
+Copia exacta de `programs/program-3.c` (1291 lineas): el bloque siguiente reproduce el archivo completo, sin recortes ni texto anadido.
 
 ## 1. Codigo completo
 
 ```c
-   1 | #include <stdio.h>
-   2 | #include <stdlib.h>
-   3 | #include <string.h>
-   4 | #include <unistd.h>
-   5 | #include <errno.h>
-   6 | #include <signal.h>
-   7 | #include <fcntl.h>
-   8 | #include <sys/select.h>
-   9 | #include <sys/stat.h>
-  10 | #include <sys/types.h>
-  11 | #include <sys/wait.h>
-  12 | #include <time.h>
-  13 | 
-  14 | #define TOTAL_FRAMES 256
-  15 | #define MAX_PROCESOS 10
-  16 | #define MAX_NOMBRE 30
-  17 | #define MAX_RUTA 256
-  18 | #define MAX_ARGS 16
-  19 | #define PAGINA_BYTES 4096
-  20 | #define DURACION_MIN_MS 200
-  21 | #define DURACION_MAX_MS 3000
-  22 | #define ESPERA_SELECT_US 200000
-  23 | 
-  24 | /* Colores ANSI */
-  25 | #define RESET   "\033[0m"
-  26 | #define ROJO    "\033[31m"
-  27 | #define VERDE   "\033[32m"
-  28 | #define AMARILLO "\033[33m"
-  29 | #define GRIS    "\033[90m"
-  30 | 
-  31 | /* Estructura que representa un proceso */
-  32 | typedef struct {
-  33 |     int pid;
-  34 |     char nombre[MAX_NOMBRE];
-  35 |     int bloques_total;
-  36 |     int bloques_cargados;
-  37 |     char ruta[MAX_RUTA];       /* vacia en los modos simulados */
-  38 |     double inicio_seg;         /* instante de lanzamiento (CLOCK_MONOTONIC) */
-  39 |     long duracion_sim_ms;      /* tiempo simulado asignado */
-  40 |     double tiempo_real;        /* tiempo real medido hasta waitpid */
-  41 |     int terminado;             /* el hijo real ya fue recolectado */
-  42 | } Proceso;
-  43 | 
-  44 | /* Estado completo del sistema de paginacion */
-  45 | typedef struct {
-  46 |     int marcos[TOTAL_FRAMES];          /* -1 = libre, si no = PID */
-  47 |     unsigned char *memoria;            /* buffer fisico real de marcos */
-  48 |     size_t offset[TOTAL_FRAMES];       /* offset del archivo en cada marco */
-  49 |     size_t bytes[TOTAL_FRAMES];        /* bytes copiados en cada marco */
-  50 |     Proceso procesos[MAX_PROCESOS];
-  51 |     int num_procesos;
-  52 | } Sistema;
-  53 | 
-  54 | /* Declaraciones adelantadas de las funciones de carga real */
-  55 | static int cargar_pendientes(Sistema *s, int idx);
+   1 | #ifndef _POSIX_C_SOURCE
+   2 | #define _POSIX_C_SOURCE 200809L
+   3 | #endif
+   4 | #ifndef _DEFAULT_SOURCE
+   5 | #define _DEFAULT_SOURCE 1
+   6 | #endif
+   7 | 
+   8 | #include <stdio.h>
+   9 | #include <stdlib.h>
+  10 | #include <string.h>
+  11 | #include <dirent.h>
+  12 | #include <unistd.h>
+  13 | #include <errno.h>
+  14 | #include <signal.h>
+  15 | #include <fcntl.h>
+  16 | #include <sys/select.h>
+  17 | #include <sys/stat.h>
+  18 | #include <sys/types.h>
+  19 | #include <sys/wait.h>
+  20 | #include <time.h>
+  21 | #include <elf.h>
+  22 | 
+  23 | #define TOTAL_FRAMES 256
+  24 | #define MAX_PROCESOS 26
+  25 | #define MAX_NOMBRE 30
+  26 | #define MAX_RUTA 256
+  27 | #define MAX_ARGS 16
+  28 | #define MAX_NOMBRE_CMD 128
+  29 | #define MAX_RUTA_CMD 512
+  30 | #define MAX_CATALOGO 4096
+  31 | #define PAGINA_BYTES 4096
+  32 | #define COLUMNAS_MAPA 16
+  33 | 
+  34 | #ifndef DURACION_TICK
+  35 | #define DURACION_TICK 10
+  36 | #endif
+  37 | #define TICK_MIN 10
+  38 | #define TICK_MAX 24
+  39 | 
+  40 | #define RESET   "\033[0m"
+  41 | #define ROJO    "\033[31m"
+  42 | #define VERDE   "\033[32m"
+  43 | #define AMARILLO "\033[33m"
+  44 | #define GRIS    "\033[90m"
+  45 | 
+  46 | /* Bandera modificada por el manejador de SIGINT */
+  47 | static volatile sig_atomic_t terminar_simulacion = 0;
+  48 | static int tick_global = 0;
+  49 | 
+  50 | /* Entrada de la tabla de paginas: pagina virtual -> marco fisico */
+  51 | typedef struct EntradaPagina {
+  52 |     int num_pagina;
+  53 |     int num_marco;
+  54 |     struct EntradaPagina *siguiente;
+  55 | } EntradaPagina;
   56 | 
-  57 | /* ----------------------------------------------------------------
-  58 |  *  Inicializacion
-  59 |  * ---------------------------------------------------------------- */
-  60 | void sistema_init(Sistema *s) {
-  61 |     int i;
-  62 |     for (i = 0; i < TOTAL_FRAMES; i++) {
-  63 |         s->marcos[i] = -1;
-  64 |         s->offset[i] = 0;
-  65 |         s->bytes[i] = 0;
-  66 |     }
-  67 |     s->num_procesos = 0;
-  68 |     s->memoria = (unsigned char *)calloc((size_t)TOTAL_FRAMES, PAGINA_BYTES);
-  69 |     if (s->memoria == NULL) {
-  70 |         perror("calloc");
-  71 |         exit(1);
-  72 |     }
-  73 | }
-  74 | 
-  75 | /* Limpia marcos y procesos sin liberar el buffer (lo reutiliza) */
-  76 | static void sistema_limpiar(Sistema *s) {
-  77 |     int i;
-  78 |     for (i = 0; i < TOTAL_FRAMES; i++) {
-  79 |         s->marcos[i] = -1;
-  80 |         s->offset[i] = 0;
-  81 |         s->bytes[i] = 0;
-  82 |     }
-  83 |     if (s->memoria != NULL)
-  84 |         memset(s->memoria, 0, (size_t)TOTAL_FRAMES * PAGINA_BYTES);
-  85 |     s->num_procesos = 0;
-  86 | }
-  87 | 
-  88 | /* Libera el buffer fisico al terminar el programa */
-  89 | static void sistema_destruir(Sistema *s) {
-  90 |     free(s->memoria);
-  91 |     s->memoria = NULL;
-  92 | }
-  93 | 
-  94 | /* ----------------------------------------------------------------
-  95 |  *  Asignacion de memoria (first-fit)
-  96 |  *  Los procesos reales se cargan con cargar_pendientes(), no aqui.
-  97 |  * ---------------------------------------------------------------- */
-  98 | void asignar_memoria(Sistema *s) {
-  99 |     int j, i;
- 100 |     for (j = 0; j < s->num_procesos; j++) {
- 101 |         Proceso *p = &s->procesos[j];
- 102 |         if (p->ruta[0] != '\0')
- 103 |             continue;
- 104 |         while (p->bloques_cargados < p->bloques_total) {
- 105 |             int libre = -1;
- 106 |             for (i = 0; i < TOTAL_FRAMES; i++) {
- 107 |                 if (s->marcos[i] == -1) {
- 108 |                     libre = i;
- 109 |                     break;
- 110 |                 }
- 111 |             }
- 112 |             if (libre == -1)
- 113 |                 break; /* memoria fisica llena */
- 114 |             s->marcos[libre] = p->pid;
- 115 |             p->bloques_cargados++;
- 116 |         }
- 117 |     }
- 118 | }
+  57 | typedef struct {
+  58 |     int pid;
+  59 |     char nombre[MAX_NOMBRE];
+  60 |     int bloques_total;
+  61 |     int bloques_cargados;
+  62 |     char ruta[MAX_RUTA];
+  63 |     char etiqueta;
+  64 |     size_t tamano_bytes;
+  65 |     EntradaPagina *tabla_paginas;
+  66 |     double inicio_seg;
+  67 |     double tiempo_real;
+  68 |     int terminado;
+  69 |     int ticks_iniciales;
+  70 |     int ticks_restantes;
+  71 |     int activo;
+  72 | } Proceso;
+  73 | 
+  74 | typedef struct {
+  75 |     int marcos[TOTAL_FRAMES];          /* -1 = libre, si no = PID */
+  76 |     unsigned char *memoria;            /* buffer fisico real */
+  77 |     size_t offset[TOTAL_FRAMES];       /* offset del archivo en el marco */
+  78 |     size_t bytes[TOTAL_FRAMES];        /* bytes copiados */
+  79 |     int pagina_virtual[TOTAL_FRAMES];  /* pagina virtual guardada en el marco */
+  80 |     char etiqueta[TOTAL_FRAMES];       /* letra del proceso dueno */
+  81 |     Proceso procesos[MAX_PROCESOS];    /* ranuras 'A' a 'Z' */
+  82 |     int num_procesos;
+  83 | } Sistema;
+  84 | 
+  85 | /* Catalogo de ejecutables encontrados en $PATH */
+  86 | typedef struct {
+  87 |     char nombre[MAX_NOMBRE_CMD];
+  88 |     char ruta[MAX_RUTA_CMD];
+  89 | } EntradaCatalogo;
+  90 | 
+  91 | typedef struct {
+  92 |     EntradaCatalogo entradas[MAX_CATALOGO];
+  93 |     int total;
+  94 |     int directorios;
+  95 | } Catalogo;
+  96 | 
+  97 | static Catalogo catalogo;
+  98 | 
+  99 | /* Declaraciones adelantadas */
+ 100 | static int cargar_pendientes(Sistema *s, int idx);
+ 101 | static void liberar_slot(Sistema *s, int idx);
+ 102 | 
+ 103 | /* ----------------------------------------------------------------
+ 104 |  *  Senales y vida del sistema
+ 105 |  * ---------------------------------------------------------------- */
+ 106 | 
+ 107 | static void manejador_sigint(int sig) {
+ 108 |     (void)sig;
+ 109 |     terminar_simulacion = 1;
+ 110 | }
+ 111 | 
+ 112 | static void configurar_senales(void) {
+ 113 |     struct sigaction sa;
+ 114 | 
+ 115 |     memset(&sa, 0, sizeof(sa));
+ 116 |     sa.sa_handler = manejador_sigint;
+ 117 |     sigemptyset(&sa.sa_mask);
+ 118 |     sa.sa_flags = 0; /* sin SA_RESTART: select se interrumpe de inmediato */
  119 | 
- 120 | /* ----------------------------------------------------------------
- 121 |  *  Buscar proceso por PID ( retorna indice o -1 )
- 122 |  * ---------------------------------------------------------------- */
- 123 | int buscar_proceso(const Sistema *s, int pid) {
- 124 |     int i;
- 125 |     for (i = 0; i < s->num_procesos; i++) {
- 126 |         if (s->procesos[i].pid == pid)
- 127 |             return i;
- 128 |     }
- 129 |     return -1;
- 130 | }
- 131 | 
- 132 | /* ----------------------------------------------------------------
- 133 |  *  Mostrar estado del sistema (modos simulados)
- 134 |  * ---------------------------------------------------------------- */
- 135 | void mostrar_estado(const Sistema *s) {
- 136 |     int i;
- 137 |     printf("\n");
- 138 |     printf("============================================================\n");
- 139 |     printf("  SIMULADOR DE ADMINISTRACION DE MEMORIA Y PAGINACION\n");
- 140 |     printf("============================================================\n\n");
+ 120 |     if (sigaction(SIGINT, &sa, NULL) == -1) {
+ 121 |         perror("sigaction");
+ 122 |         exit(1);
+ 123 |     }
+ 124 | }
+ 125 | 
+ 126 | /* Comprueba si un nombre ya fue indexado (se conserva el primero del PATH) */
+ 127 | static int catalogo_tiene(const Catalogo *cat, const char *nombre) {
+ 128 |     int i;
+ 129 | 
+ 130 |     for (i = 0; i < cat->total; i++) {
+ 131 |         if (strcmp(cat->entradas[i].nombre, nombre) == 0)
+ 132 |             return 1;
+ 133 |     }
+ 134 |     return 0;
+ 135 | }
+ 136 | 
+ 137 | /* Lee los 4 bytes magicos para evitar indexar scripts como ejecutables ELF */
+ 138 | static int archivo_es_elf(const char *ruta) {
+ 139 |     unsigned char ident[4];
+ 140 |     int fd = open(ruta, O_RDONLY);
  141 | 
- 142 |     /* Memoria fisica */
- 143 |     printf("Memoria Fisica (Marcos de Pagina: %d):\n[ ", TOTAL_FRAMES);
- 144 |     for (i = 0; i < TOTAL_FRAMES; i++) {
- 145 |         if (s->marcos[i] == -1)
- 146 |             printf(GRIS "." RESET " ");
- 147 |         else
- 148 |             printf(VERDE "P%d" RESET " ", s->marcos[i]);
- 149 |     }
- 150 |     printf("]\n\n");
- 151 | 
- 152 |     /* Tabla de procesos */
- 153 |     printf("Cola de Procesos Activos:\n");
- 154 |     printf("---------------------------------------------------------------------------\n");
- 155 |     printf("%-5s | %-15s | %-8s | %-8s | %s\n",
- 156 |            "PID", "Nombre", "Bloques", "Cargados", "Estado");
- 157 |     printf("---------------------------------------------------------------------------\n");
- 158 | 
- 159 |     if (s->num_procesos == 0) {
- 160 |         printf("                     (No hay procesos activos)                     \n");
- 161 |     } else {
- 162 |         for (i = 0; i < s->num_procesos; i++) {
- 163 |             const Proceso *p = &s->procesos[i];
- 164 |             const char *estado;
- 165 | 
- 166 |             if (p->bloques_cargados >= p->bloques_total)
- 167 |                 estado = VERDE "EN MEMORIA (COMPLETO)" RESET;
- 168 |             else if (p->bloques_cargados > 0)
- 169 |                 estado = AMARILLO "PARCIALMENTE CARGADO" RESET;
- 170 |             else
- 171 |                 estado = ROJO "EN ESPERA (SWAP)" RESET;
+ 142 |     if (fd < 0)
+ 143 |         return 0;
+ 144 |     if (read(fd, ident, sizeof(ident)) != (ssize_t)sizeof(ident)) {
+ 145 |         close(fd);
+ 146 |         return 0;
+ 147 |     }
+ 148 |     close(fd);
+ 149 |     return ident[0] == ELFMAG0 && ident[1] == ELFMAG1 &&
+ 150 |            ident[2] == ELFMAG2 && ident[3] == ELFMAG3;
+ 151 | }
+ 152 | 
+ 153 | /* Indexa todos los ELF ejecutables de los directorios de $PATH */
+ 154 | static void inicializar_catalogo(Catalogo *cat) {
+ 155 |     char copia_path[4096];
+ 156 |     const char *path = getenv("PATH");
+ 157 |     char *directorio;
+ 158 |     char *saveptr = NULL;
+ 159 | 
+ 160 |     cat->total = 0;
+ 161 |     cat->directorios = 0;
+ 162 | 
+ 163 |     if (path == NULL || *path == '\0')
+ 164 |         path = "/bin:/usr/bin";
+ 165 |     strncpy(copia_path, path, sizeof(copia_path) - 1);
+ 166 |     copia_path[sizeof(copia_path) - 1] = '\0';
+ 167 | 
+ 168 |     directorio = strtok_r(copia_path, ":", &saveptr);
+ 169 |     while (directorio != NULL && cat->total < MAX_CATALOGO) {
+ 170 |         DIR *dir = opendir(directorio);
+ 171 |         struct dirent *entrada;
  172 | 
- 173 |             printf("%-5d | %-15s | %-8d | %-8d | %s\n",
- 174 |                    p->pid, p->nombre, p->bloques_total,
- 175 |                    p->bloques_cargados, estado);
+ 173 |         if (dir == NULL) {
+ 174 |             directorio = strtok_r(NULL, ":", &saveptr);
+ 175 |             continue;
  176 |         }
- 177 |     }
- 178 |     printf("---------------------------------------------------------------------------\n\n");
- 179 | }
- 180 | 
- 181 | /* ----------------------------------------------------------------
- 182 |  *  Agregar proceso al sistema (modos simulados)
- 183 |  * ---------------------------------------------------------------- */
- 184 | int agregar_proceso(Sistema *s, int pid, const char *nombre, int bloques) {
- 185 |     Proceso *p;
- 186 | 
- 187 |     if (s->num_procesos >= MAX_PROCESOS)
- 188 |         return -1; /* cola llena */
- 189 | 
- 190 |     if (buscar_proceso(s, pid) != -1)
- 191 |         return -2; /* PID duplicado */
- 192 | 
- 193 |     if (bloques <= 0)
- 194 |         return -3; /* bloques invalidos */
- 195 | 
- 196 |     p = &s->procesos[s->num_procesos];
- 197 |     p->pid = pid;
- 198 |     strncpy(p->nombre, nombre, MAX_NOMBRE - 1);
- 199 |     p->nombre[MAX_NOMBRE - 1] = '\0';
- 200 |     p->bloques_total = bloques;
- 201 |     p->bloques_cargados = 0;
- 202 |     p->ruta[0] = '\0';
- 203 |     p->inicio_seg = 0.0;
- 204 |     p->duracion_sim_ms = 0;
- 205 |     p->tiempo_real = 0.0;
- 206 |     p->terminado = 0;
- 207 |     s->num_procesos++;
- 208 | 
- 209 |     asignar_memoria(s);
- 210 |     return 0; /* exito */
- 211 | }
- 212 | 
- 213 | /* ----------------------------------------------------------------
- 214 |  *  Liberar proceso (libera marcos y reasigna)
- 215 |  * ---------------------------------------------------------------- */
- 216 | int liberar_proceso(Sistema *s, int pid) {
- 217 |     int idx, i, j;
- 218 |     char nombre_eliminado[MAX_NOMBRE];
- 219 | 
- 220 |     idx = buscar_proceso(s, pid);
- 221 |     if (idx == -1)
- 222 |         return -1; /* no encontrado */
- 223 | 
- 224 |     /* Copiar nombre antes de eliminar */
- 225 |     strncpy(nombre_eliminado, s->procesos[idx].nombre, MAX_NOMBRE - 1);
- 226 |     nombre_eliminado[MAX_NOMBRE - 1] = '\0';
- 227 | 
- 228 |     /* Liberar marcos en memoria fisica y borrar su contenido */
- 229 |     for (i = 0; i < TOTAL_FRAMES; i++) {
- 230 |         if (s->marcos[i] == pid) {
- 231 |             s->marcos[i] = -1;
- 232 |             s->offset[i] = 0;
- 233 |             s->bytes[i] = 0;
- 234 |             if (s->memoria != NULL)
- 235 |                 memset(s->memoria + (size_t)i * PAGINA_BYTES, 0, PAGINA_BYTES);
- 236 |         }
- 237 |     }
- 238 | 
- 239 |     /* Eliminar de la cola (desplazar) */
- 240 |     for (j = idx; j < s->num_procesos - 1; j++)
- 241 |         s->procesos[j] = s->procesos[j + 1];
- 242 |     s->num_procesos--;
+ 177 |         cat->directorios++;
+ 178 | 
+ 179 |         while ((entrada = readdir(dir)) != NULL && cat->total < MAX_CATALOGO) {
+ 180 |             char ruta[MAX_RUTA_CMD];
+ 181 |             struct stat st;
+ 182 | 
+ 183 |             if (strcmp(entrada->d_name, ".") == 0 || strcmp(entrada->d_name, "..") == 0)
+ 184 |                 continue;
+ 185 |             if (catalogo_tiene(cat, entrada->d_name))
+ 186 |                 continue;
+ 187 | 
+ 188 |             snprintf(ruta, sizeof(ruta), "%s/%s", directorio, entrada->d_name);
+ 189 |             if (stat(ruta, &st) != 0 || !S_ISREG(st.st_mode))
+ 190 |                 continue;
+ 191 |             if (access(ruta, X_OK) != 0 || !archivo_es_elf(ruta))
+ 192 |                 continue;
+ 193 | 
+ 194 |             snprintf(cat->entradas[cat->total].nombre, MAX_NOMBRE_CMD,
+ 195 |                      "%.*s", MAX_NOMBRE_CMD - 1, entrada->d_name);
+ 196 |             snprintf(cat->entradas[cat->total].ruta, MAX_RUTA_CMD,
+ 197 |                      "%.*s", MAX_RUTA_CMD - 1, ruta);
+ 198 |             cat->total++;
+ 199 |         }
+ 200 |         closedir(dir);
+ 201 |         directorio = strtok_r(NULL, ":", &saveptr);
+ 202 |     }
+ 203 | 
+ 204 |     printf("[+] Catalogo: %d ejecutables ELF en %d directorios de $PATH\n",
+ 205 |            cat->total, cat->directorios);
+ 206 | }
+ 207 | 
+ 208 | /* Devuelve la primera ruta del catalogo para ese nombre */
+ 209 | static const char *resolver_comando(const Catalogo *cat, const char *nombre) {
+ 210 |     int i;
+ 211 | 
+ 212 |     for (i = 0; i < cat->total; i++) {
+ 213 |         if (strcmp(cat->entradas[i].nombre, nombre) == 0)
+ 214 |             return cat->entradas[i].ruta;
+ 215 |     }
+ 216 |     return NULL;
+ 217 | }
+ 218 | 
+ 219 | /* Muestra todas las rutas del catalogo para un nombre */
+ 220 | static void listar_coincidencias(const Catalogo *cat, const char *nombre) {
+ 221 |     int i, n = 0;
+ 222 | 
+ 223 |     for (i = 0; i < cat->total; i++) {
+ 224 |         if (strcmp(cat->entradas[i].nombre, nombre) == 0) {
+ 225 |             printf("  %s\n", cat->entradas[i].ruta);
+ 226 |             n++;
+ 227 |         }
+ 228 |     }
+ 229 |     if (n == 0)
+ 230 |         printf("[!] No encontrado en $PATH: %s\n", nombre);
+ 231 |     else
+ 232 |         printf("  %d ruta(s) encontrada(s).\n", n);
+ 233 | }
+ 234 | 
+ 235 | /* Comandos internos del shell que no tienen archivo ejecutable en disco */
+ 236 | static int es_builtin(const char *nombre) {
+ 237 |     static const char *builtins[] = {
+ 238 |         "cd", "alias", "export", "source", "history", "jobs",
+ 239 |         "fg", "bg", "wait", "read", "set", "shift", "trap",
+ 240 |         "umask", "unset", "times", "exit", "salir", NULL
+ 241 |     };
+ 242 |     int i;
  243 | 
- 244 |     /* Reasignar bloques pendientes: simulados y reales */
- 245 |     asignar_memoria(s);
- 246 |     for (j = 0; j < s->num_procesos; j++) {
- 247 |         if (s->procesos[j].ruta[0] != '\0')
- 248 |             cargar_pendientes(s, j);
- 249 |     }
+ 244 |     for (i = 0; builtins[i] != NULL; i++) {
+ 245 |         if (strcmp(nombre, builtins[i]) == 0)
+ 246 |             return 1;
+ 247 |     }
+ 248 |     return 0;
+ 249 | }
  250 | 
- 251 |     printf("\n[-] Proceso '%s' (PID %d) finalizado y memoria liberada.\n",
- 252 |            nombre_eliminado, pid);
- 253 |     return 0;
- 254 | }
- 255 | 
- 256 | /* ----------------------------------------------------------------
- 257 |  *  Modo interactivo: crear proceso(s)
- 258 |  * ---------------------------------------------------------------- */
- 259 | void modo_crear(Sistema *s) {
- 260 |     int pid, bloques;
- 261 |     char nombre[MAX_NOMBRE];
- 262 |     char linea[128];
- 263 |     char respuesta;
- 264 | 
- 265 |     do {
- 266 |         if (s->num_procesos >= MAX_PROCESOS) {
- 267 |             printf("\n[!] Cola de procesos llena (maximo %d).\n", MAX_PROCESOS);
- 268 |             return;
- 269 |         }
- 270 | 
- 271 |         printf("\n--- CREAR NUEVO PROCESO ---\n");
- 272 | 
- 273 |         printf("PID: ");
- 274 |         if (fgets(linea, sizeof(linea), stdin) == NULL) return;
- 275 |         pid = atoi(linea);
- 276 |         if (pid <= 0) {
- 277 |             printf("[!] PID invalido.\n");
- 278 |             continue;
- 279 |         }
+ 251 | static void sistema_init(Sistema *s) {
+ 252 |     int i;
+ 253 | 
+ 254 |     for (i = 0; i < TOTAL_FRAMES; i++) {
+ 255 |         s->marcos[i] = -1;
+ 256 |         s->offset[i] = 0;
+ 257 |         s->bytes[i] = 0;
+ 258 |         s->pagina_virtual[i] = -1;
+ 259 |         s->etiqueta[i] = '.';
+ 260 |     }
+ 261 |     for (i = 0; i < MAX_PROCESOS; i++) {
+ 262 |         s->procesos[i].activo = 0;
+ 263 |         s->procesos[i].pid = -1;
+ 264 |         s->procesos[i].etiqueta = (char)('A' + i);
+ 265 |         s->procesos[i].tabla_paginas = NULL;
+ 266 |         s->procesos[i].ruta[0] = '\0';
+ 267 |     }
+ 268 |     s->num_procesos = 0;
+ 269 |     s->memoria = (unsigned char *)calloc((size_t)TOTAL_FRAMES, PAGINA_BYTES);
+ 270 |     if (s->memoria == NULL) {
+ 271 |         perror("calloc");
+ 272 |         exit(1);
+ 273 |     }
+ 274 |     tick_global = 0;
+ 275 |     terminar_simulacion = 0;
+ 276 | }
+ 277 | 
+ 278 | static void sistema_limpiar(Sistema *s) {
+ 279 |     int i;
  280 | 
- 281 |         if (buscar_proceso(s, pid) != -1) {
- 282 |             printf("[!] Ya existe un proceso con PID %d.\n", pid);
- 283 |             continue;
- 284 |         }
- 285 | 
- 286 |         printf("Nombre: ");
- 287 |         if (fgets(nombre, sizeof(nombre), stdin) == NULL) return;
- 288 |         nombre[strcspn(nombre, "\n")] = '\0';
- 289 | 
- 290 |         printf("Bloques (>=1): ");
- 291 |         if (fgets(linea, sizeof(linea), stdin) == NULL) return;
- 292 |         bloques = atoi(linea);
+ 281 |     for (i = 0; i < MAX_PROCESOS; i++)
+ 282 |         liberar_slot(s, i);
+ 283 |     for (i = 0; i < TOTAL_FRAMES; i++) {
+ 284 |         s->marcos[i] = -1;
+ 285 |         s->offset[i] = 0;
+ 286 |         s->bytes[i] = 0;
+ 287 |         s->pagina_virtual[i] = -1;
+ 288 |         s->etiqueta[i] = '.';
+ 289 |     }
+ 290 |     if (s->memoria != NULL)
+ 291 |         memset(s->memoria, 0, (size_t)TOTAL_FRAMES * PAGINA_BYTES);
+ 292 | }
  293 | 
- 294 |         switch (agregar_proceso(s, pid, nombre, bloques)) {
- 295 |             case -1: printf("[!] Cola llena.\n"); break;
- 296 |             case -2: printf("[!] PID duplicado.\n"); break;
- 297 |             case -3: printf("[!] Bloques invalidos.\n"); break;
- 298 |             default:
- 299 |                 printf("[+] Proceso '%s' agregado.\n", nombre);
- 300 |                 mostrar_estado(s);
- 301 |                 break;
- 302 |         }
+ 294 | static void sistema_destruir(Sistema *s) {
+ 295 |     free(s->memoria);
+ 296 |     s->memoria = NULL;
+ 297 | }
+ 298 | 
+ 299 | /* Numero de marcos libres */
+ 300 | static int contar_marcos_libres(const Sistema *s) {
+ 301 |     int libres = 0;
+ 302 |     int i;
  303 | 
- 304 |         if (s->num_procesos >= MAX_PROCESOS) {
- 305 |             printf("\n[!] Cola de procesos llena (maximo %d).\n", MAX_PROCESOS);
- 306 |             return;
- 307 |         }
- 308 | 
- 309 |         printf("\nAgregar otro proceso? (s/n): ");
- 310 |         if (fgets(linea, sizeof(linea), stdin) == NULL) return;
- 311 |         respuesta = linea[0];
- 312 | 
- 313 |     } while (respuesta == 's' || respuesta == 'S');
- 314 | }
- 315 | 
- 316 | /* ----------------------------------------------------------------
- 317 |  *  Modo interactivo: liberar proceso
- 318 |  * ---------------------------------------------------------------- */
- 319 | void modo_liberar(Sistema *s) {
- 320 |     int pid;
- 321 |     char linea[128];
- 322 | 
- 323 |     if (s->num_procesos == 0) {
- 324 |         printf("\n[!] No hay procesos activos.\n");
- 325 |         return;
- 326 |     }
- 327 | 
- 328 |     printf("\n--- FINALIZAR PROCESO ---\n");
- 329 |     printf("PID a finalizar: ");
- 330 |     if (fgets(linea, sizeof(linea), stdin) == NULL) return;
- 331 |     pid = atoi(linea);
- 332 | 
- 333 |     if (liberar_proceso(s, pid) == -1)
- 334 |         printf("[!] No se encontro proceso con PID %d.\n", pid);
- 335 | }
- 336 | 
- 337 | /* ----------------------------------------------------------------
- 338 |  *  Modo menu interactivo: agregar + liberar + ver estado
- 339 |  * ---------------------------------------------------------------- */
- 340 | static void menu_mostrar_opciones(void) {
- 341 |     printf("\n1. Agregar proceso\n");
- 342 |     printf("2. Liberar proceso\n");
- 343 |     printf("3. Ver estado\n");
- 344 |     printf("4. Salir\n");
- 345 |     printf("Seleccione: ");
+ 304 |     for (i = 0; i < TOTAL_FRAMES; i++) {
+ 305 |         if (s->marcos[i] == -1)
+ 306 |             libres++;
+ 307 |     }
+ 308 |     return libres;
+ 309 | }
+ 310 | 
+ 311 | /* ----------------------------------------------------------------
+ 312 |  *  Tabla de paginas y asignacion (first-fit)
+ 313 |  * ---------------------------------------------------------------- */
+ 314 | 
+ 315 | static int buscar_marco_libre(const Sistema *s) {
+ 316 |     int i;
+ 317 |     for (i = 0; i < TOTAL_FRAMES; i++) {
+ 318 |         if (s->marcos[i] == -1)
+ 319 |             return i;
+ 320 |     }
+ 321 |     return -1;
+ 322 | }
+ 323 | 
+ 324 | static int insertar_entrada_pagina(Sistema *s, int idx, int pagina, int marco) {
+ 325 |     Proceso *p = &s->procesos[idx];
+ 326 |     EntradaPagina **cola = &p->tabla_paginas;
+ 327 |     EntradaPagina *nueva;
+ 328 | 
+ 329 |     while (*cola != NULL)
+ 330 |         cola = &(*cola)->siguiente;
+ 331 | 
+ 332 |     nueva = (EntradaPagina *)malloc(sizeof(EntradaPagina));
+ 333 |     if (nueva == NULL)
+ 334 |         return -1;
+ 335 | 
+ 336 |     nueva->num_pagina = pagina;
+ 337 |     nueva->num_marco = marco;
+ 338 |     nueva->siguiente = NULL;
+ 339 |     *cola = nueva;
+ 340 | 
+ 341 |     s->marcos[marco] = p->pid;
+ 342 |     s->pagina_virtual[marco] = pagina;
+ 343 |     s->etiqueta[marco] = p->etiqueta;
+ 344 |     p->bloques_cargados++;
+ 345 |     return 0;
  346 | }
  347 | 
- 348 | void modo_menu(Sistema *s) {
- 349 |     int opcion;
- 350 |     char linea[128];
- 351 |     int pid, bloques;
- 352 |     char nombre[MAX_NOMBRE];
- 353 | 
- 354 |     do {
- 355 |         mostrar_estado(s);
- 356 |         menu_mostrar_opciones();
- 357 | 
- 358 |         if (fgets(linea, sizeof(linea), stdin) == NULL) break;
- 359 |         opcion = atoi(linea);
- 360 | 
- 361 |         switch (opcion) {
- 362 |             case 1:
- 363 |                 /* Agregar proceso */
- 364 |                 if (s->num_procesos >= MAX_PROCESOS) {
- 365 |                     printf("[!] Cola de procesos llena (maximo %d).\n", MAX_PROCESOS);
- 366 |                     break;
- 367 |                 }
- 368 | 
- 369 |                 printf("PID: ");
- 370 |                 if (fgets(linea, sizeof(linea), stdin) == NULL) return;
- 371 |                 pid = atoi(linea);
- 372 |                 if (pid <= 0) {
- 373 |                     printf("[!] PID invalido.\n");
- 374 |                     break;
- 375 |                 }
- 376 | 
- 377 |                 if (buscar_proceso(s, pid) != -1) {
- 378 |                     printf("[!] Ya existe un proceso con PID %d.\n", pid);
- 379 |                     break;
- 380 |                 }
+ 348 | static void liberar_tabla_paginas(Sistema *s, int idx) {
+ 349 |     EntradaPagina *actual = s->procesos[idx].tabla_paginas;
+ 350 | 
+ 351 |     while (actual != NULL) {
+ 352 |         int marco = actual->num_marco;
+ 353 |         EntradaPagina *siguiente = actual->siguiente;
+ 354 | 
+ 355 |         if (marco >= 0 && marco < TOTAL_FRAMES) {
+ 356 |             if (s->memoria != NULL)
+ 357 |                 memset(s->memoria + (size_t)marco * PAGINA_BYTES, 0, PAGINA_BYTES);
+ 358 |             s->marcos[marco] = -1;
+ 359 |             s->offset[marco] = 0;
+ 360 |             s->bytes[marco] = 0;
+ 361 |             s->pagina_virtual[marco] = -1;
+ 362 |             s->etiqueta[marco] = '.';
+ 363 |         }
+ 364 |         free(actual);
+ 365 |         actual = siguiente;
+ 366 |     }
+ 367 |     s->procesos[idx].tabla_paginas = NULL;
+ 368 |     s->procesos[idx].bloques_cargados = 0;
+ 369 | }
+ 370 | 
+ 371 | /* Asigna un marco a un proceso simulado (sin archivo que copiar) */
+ 372 | static int asignar_marco_simulado(Sistema *s, int idx) {
+ 373 |     int libre = buscar_marco_libre(s);
+ 374 | 
+ 375 |     if (libre < 0)
+ 376 |         return -1;
+ 377 |     if (s->memoria != NULL)
+ 378 |         memset(s->memoria + (size_t)libre * PAGINA_BYTES, 0, PAGINA_BYTES);
+ 379 |     return insertar_entrada_pagina(s, idx, s->procesos[idx].bloques_cargados, libre);
+ 380 | }
  381 | 
- 382 |                 printf("Nombre: ");
- 383 |                 if (fgets(nombre, sizeof(nombre), stdin) == NULL) return;
- 384 |                 nombre[strcspn(nombre, "\n")] = '\0';
+ 382 | /* first-fit para los procesos simulados de los modos 1-4 */
+ 383 | static void asignar_memoria(Sistema *s) {
+ 384 |     int j;
  385 | 
- 386 |                 printf("Bloques (>=1): ");
- 387 |                 if (fgets(linea, sizeof(linea), stdin) == NULL) return;
- 388 |                 bloques = atoi(linea);
- 389 | 
- 390 |                 switch (agregar_proceso(s, pid, nombre, bloques)) {
- 391 |                     case -1: printf("[!] Cola llena.\n"); break;
- 392 |                     case -2: printf("[!] PID duplicado.\n"); break;
- 393 |                     case -3: printf("[!] Bloques invalidos.\n"); break;
- 394 |                     default: printf("[+] Proceso '%s' agregado.\n", nombre); break;
- 395 |                 }
- 396 |                 break;
- 397 | 
- 398 |             case 2:
- 399 |                 /* Liberar proceso */
- 400 |                 if (s->num_procesos == 0) {
- 401 |                     printf("[!] No hay procesos activos.\n");
- 402 |                     break;
- 403 |                 }
- 404 | 
- 405 |                 printf("PID a finalizar: ");
- 406 |                 if (fgets(linea, sizeof(linea), stdin) == NULL) return;
- 407 |                 pid = atoi(linea);
- 408 | 
- 409 |                 if (liberar_proceso(s, pid) == -1)
- 410 |                     printf("[!] No se encontro proceso con PID %d.\n", pid);
- 411 |                 break;
- 412 | 
- 413 |             case 3:
- 414 |                 /* Ver estado (ya se muestra al inicio del ciclo) */
- 415 |                 break;
+ 386 |     for (j = 0; j < MAX_PROCESOS; j++) {
+ 387 |         Proceso *p = &s->procesos[j];
+ 388 |         if (!p->activo || p->ruta[0] != '\0')
+ 389 |             continue;
+ 390 |         while (p->bloques_cargados < p->bloques_total) {
+ 391 |             if (asignar_marco_simulado(s, j) != 0)
+ 392 |                 break;
+ 393 |         }
+ 394 |     }
+ 395 | }
+ 396 | 
+ 397 | /* Busca la ranura de un PID; devuelve indice o -1 */
+ 398 | static int buscar_proceso(const Sistema *s, int pid) {
+ 399 |     int i;
+ 400 |     for (i = 0; i < MAX_PROCESOS; i++) {
+ 401 |         if (s->procesos[i].activo && s->procesos[i].pid == pid)
+ 402 |             return i;
+ 403 |     }
+ 404 |     return -1;
+ 405 | }
+ 406 | 
+ 407 | /* Busca una ranura libre para un proceso nuevo */
+ 408 | static int buscar_slot_libre(const Sistema *s) {
+ 409 |     int i;
+ 410 |     for (i = 0; i < MAX_PROCESOS; i++) {
+ 411 |         if (!s->procesos[i].activo)
+ 412 |             return i;
+ 413 |     }
+ 414 |     return -1;
+ 415 | }
  416 | 
- 417 |             case 4:
- 418 |                 printf("Saliendo del menu...\n");
- 419 |                 break;
+ 417 | /* ----------------------------------------------------------------
+ 418 |  *  Visualizacion
+ 419 |  * ---------------------------------------------------------------- */
  420 | 
- 421 |             default:
- 422 |                 printf("[!] Opcion invalida.\n");
- 423 |                 break;
- 424 |         }
- 425 |     } while (opcion != 4);
- 426 | }
- 427 | 
- 428 | /* ----------------------------------------------------------------
- 429 |  *  Modo automatico (demostracion)
- 430 |  * ---------------------------------------------------------------- */
- 431 | void modo_auto(Sistema *s) {
- 432 |     printf("\n>>> MODO AUTOMATICO - Demostracion de paginacion <<<\n");
- 433 |     usleep(800000);
- 434 | 
- 435 |     /* Paso 1: crear procesos */
- 436 |     printf("\n[1] Creando procesos...\n");
- 437 |     agregar_proceso(s, 100, "navegador", 5);
- 438 |     mostrar_estado(s);
- 439 |     usleep(1200000);
- 440 | 
- 441 |     agregar_proceso(s, 200, "editor", 3);
- 442 |     mostrar_estado(s);
- 443 |     usleep(1200000);
- 444 | 
- 445 |     agregar_proceso(s, 300, "terminal", 4);
- 446 |     mostrar_estado(s);
- 447 |     usleep(1200000);
- 448 | 
- 449 |     /* Paso 2: crear mas procesos para llenar memoria */
- 450 |     printf("\n[2] Agregando mas procesos...\n");
- 451 |     agregar_proceso(s, 400, "servidor", 3);
- 452 |     mostrar_estado(s);
- 453 |     usleep(1200000);
- 454 | 
- 455 |     agregar_proceso(s, 500, "compilador", 2);
- 456 |     mostrar_estado(s);
- 457 |     usleep(1200000);
+ 421 | static void barra_progreso(int restantes, int iniciales, char *buf, size_t tam) {
+ 422 |     int ancho = 20;
+ 423 |     int llenos = (iniciales > 0) ? (restantes * ancho) / iniciales : 0;
+ 424 |     int i;
+ 425 | 
+ 426 |     if (tam < (size_t)ancho + 1)
+ 427 |         return;
+ 428 |     for (i = 0; i < ancho; i++)
+ 429 |         buf[i] = (i < llenos) ? '#' : '-';
+ 430 |     buf[ancho] = '\0';
+ 431 | }
+ 432 | 
+ 433 | /* Mapa de 256 marcos en cuadricula 16x16 (estilo referencia) */
+ 434 | static void imprimir_mapa_memoria(const Sistema *s) {
+ 435 |     int libres = contar_marcos_libres(s);
+ 436 |     int ocupados = TOTAL_FRAMES - libres;
+ 437 |     int fila, col, i, hay_activos = 0;
+ 438 | 
+ 439 |     printf("\n============================================================\n");
+ 440 |     printf(" SIMULADOR DE PAGINACION | TICK #%d | MARCOS: %d/%d ocupados (%.1f%%)\n",
+ 441 |            tick_global, ocupados, TOTAL_FRAMES, (ocupados * 100.0f) / TOTAL_FRAMES);
+ 442 |     printf("============================================================\n");
+ 443 | 
+ 444 |     for (fila = 0; fila < TOTAL_FRAMES / COLUMNAS_MAPA; fila++) {
+ 445 |         printf("  %03d-%03d: ", fila * COLUMNAS_MAPA, (fila + 1) * COLUMNAS_MAPA - 1);
+ 446 |         for (col = 0; col < COLUMNAS_MAPA; col++) {
+ 447 |             int marco = fila * COLUMNAS_MAPA + col;
+ 448 |             printf("[%c]", s->etiqueta[marco]);
+ 449 |         }
+ 450 |         printf("\n");
+ 451 |     }
+ 452 | 
+ 453 |     printf("------------------------------------------------------------\n");
+ 454 |     printf(" PROCESOS ACTIVOS Y TIEMPO DE VIDA RESTANTE:\n");
+ 455 |     for (i = 0; i < MAX_PROCESOS; i++) {
+ 456 |         const Proceso *p = &s->procesos[i];
+ 457 |         char barra[21];
  458 | 
- 459 |     /* Paso 3: liberar un proceso y ver reasignacion */
- 460 |     printf("\n[3] Liberando proceso 'editor' (PID 200)...\n");
- 461 |     liberar_proceso(s, 200);
- 462 |     mostrar_estado(s);
- 463 |     usleep(1200000);
- 464 | 
- 465 |     /* Paso 4: liberar otro y crear uno nuevo */
- 466 |     printf("\n[4] Liberando 'terminal' (PID 300) y creando 'juego' (PID 600)...\n");
- 467 |     liberar_proceso(s, 300);
- 468 |     agregar_proceso(s, 600, "juego", 6);
- 469 |     mostrar_estado(s);
- 470 |     usleep(1200000);
- 471 | 
- 472 |     /* Paso 5: intentar crear mas de los que caben */
- 473 |     printf("\n[5] Intentando crear proceso que excede la memoria disponible...\n");
- 474 |     agregar_proceso(s, 700, "gigante", 15);
- 475 |     mostrar_estado(s);
- 476 |     usleep(1200000);
- 477 | 
- 478 |     /* Paso 6: limpiar todo */
- 479 |     printf("\n[6] Liberando todos los procesos...\n");
- 480 |     liberar_proceso(s, 100);
- 481 |     liberar_proceso(s, 400);
- 482 |     liberar_proceso(s, 500);
- 483 |     liberar_proceso(s, 600);
- 484 |     liberar_proceso(s, 700);
- 485 |     mostrar_estado(s);
- 486 | 
- 487 |     printf(">>> DEMO COMPLETADA <<<\n");
- 488 | }
- 489 | 
- 490 | /* ----------------------------------------------------------------
- 491 |  *  Utilidades para el modo de carga real
- 492 |  * ---------------------------------------------------------------- */
- 493 | 
- 494 | /* Instante actual en segundos usando un reloj monotonic */
- 495 | static double ahora_segundos(void) {
- 496 |     struct timespec ts;
- 497 | 
- 498 |     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
- 499 |         return 0.0;
- 500 | 
- 501 |     return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
- 502 | }
- 503 | 
- 504 | /* Duracion aleatoria entre DURACION_MIN_MS y DURACION_MAX_MS */
- 505 | static unsigned int duracion_aleatoria(void) {
- 506 |     return DURACION_MIN_MS +
- 507 |            (unsigned int)(rand() % (DURACION_MAX_MS - DURACION_MIN_MS + 1));
- 508 | }
- 509 | 
- 510 | /* Verifica que la ruta sea un archivo regular ejecutable */
- 511 | static int es_ejecutable(const char *ruta) {
- 512 |     struct stat st;
- 513 | 
- 514 |     if (stat(ruta, &st) != 0)
- 515 |         return 0;
- 516 |     if (!S_ISREG(st.st_mode))
- 517 |         return 0;
- 518 |     if (access(ruta, X_OK) != 0)
- 519 |         return 0;
- 520 |     return 1;
- 521 | }
- 522 | 
- 523 | /* Busca el primer marco libre; devuelve -1 si no hay espacio */
- 524 | static int buscar_marco_libre(const Sistema *s) {
- 525 |     int i;
- 526 |     for (i = 0; i < TOTAL_FRAMES; i++) {
- 527 |         if (s->marcos[i] == -1)
- 528 |             return i;
- 529 |     }
- 530 |     return -1;
- 531 | }
- 532 | 
- 533 | /*
- 534 |  * Copia fisicamente un bloque del archivo a un marco real.
- 535 |  * El bloque se lee con pread desde (bloque * PAGINA_BYTES) y se guarda
- 536 |  * en memoria[marco * PAGINA_BYTES]. El resto del marco se rellena con ceros.
- 537 |  */
- 538 | static int cargar_bloque_desde_archivo(Sistema *s, int idx, int marco, int bloque) {
- 539 |     Proceso *p = &s->procesos[idx];
- 540 |     unsigned char *destino;
- 541 |     off_t offset;
- 542 |     ssize_t leidos;
- 543 |     int fd;
- 544 | 
- 545 |     fd = open(p->ruta, O_RDONLY);
- 546 |     if (fd < 0) {
- 547 |         perror("open");
- 548 |         return -1;
- 549 |     }
+ 459 |         if (!p->activo)
+ 460 |             continue;
+ 461 |         hay_activos = 1;
+ 462 |         barra_progreso(p->ticks_restantes, p->ticks_iniciales, barra, sizeof(barra));
+ 463 |         printf("  [%c] PID:%4d | Pags:%3d | [%s] %2d/%2d ticks | real %.3f s | %s",
+ 464 |                p->etiqueta, p->pid, p->bloques_total, barra,
+ 465 |                p->ticks_restantes, p->ticks_iniciales, p->tiempo_real, p->nombre);
+ 466 |         if (p->ruta[0] != '\0')
+ 467 |             printf(" -> %s", p->ruta);
+ 468 |         printf("\n");
+ 469 |     }
+ 470 |     if (!hay_activos)
+ 471 |         printf("  (Ningun proceso activo en memoria en este momento)\n");
+ 472 |     printf("============================================================\n");
+ 473 | }
+ 474 | 
+ 475 | /* Estado antiguo de los modos 1-4 */
+ 476 | static void mostrar_estado(const Sistema *s) {
+ 477 |     int i;
+ 478 | 
+ 479 |     printf("\n============================================================\n");
+ 480 |     printf("  SIMULADOR DE ADMINISTRACION DE MEMORIA Y PAGINACION\n");
+ 481 |     printf("============================================================\n\n");
+ 482 | 
+ 483 |     printf("Memoria Fisica (Marcos de Pagina: %d):\n[ ", TOTAL_FRAMES);
+ 484 |     for (i = 0; i < TOTAL_FRAMES; i++) {
+ 485 |         if (s->marcos[i] == -1)
+ 486 |             printf(GRIS "." RESET " ");
+ 487 |         else
+ 488 |             printf(VERDE "%c" RESET " ", s->etiqueta[i]);
+ 489 |     }
+ 490 |     printf("]\n\n");
+ 491 | 
+ 492 |     printf("%-5s | %-5s | %-15s | %-8s | %-8s | %s\n",
+ 493 |            "Slot", "Etq", "Nombre", "Bloques", "Cargados", "Estado");
+ 494 |     printf("---------------------------------------------------------------------------\n");
+ 495 |     for (i = 0; i < MAX_PROCESOS; i++) {
+ 496 |         const Proceso *p = &s->procesos[i];
+ 497 |         const char *estado;
+ 498 | 
+ 499 |         if (!p->activo)
+ 500 |             continue;
+ 501 |         if (p->bloques_cargados >= p->bloques_total)
+ 502 |             estado = VERDE "EN MEMORIA (COMPLETO)" RESET;
+ 503 |         else if (p->bloques_cargados > 0)
+ 504 |             estado = AMARILLO "PARCIALMENTE CARGADO" RESET;
+ 505 |         else
+ 506 |             estado = ROJO "EN ESPERA (SWAP)" RESET;
+ 507 | 
+ 508 |         printf("%-5d | %-5c | %-15s | %-8d | %-8d | %s\n",
+ 509 |                i, p->etiqueta, p->nombre, p->bloques_total,
+ 510 |                p->bloques_cargados, estado);
+ 511 |     }
+ 512 |     printf("---------------------------------------------------------------------------\n\n");
+ 513 | }
+ 514 | 
+ 515 | /* Volcado hexadecimal de un marco */
+ 516 | static void mostrar_marco(const Sistema *s, int marco) {
+ 517 |     const unsigned char *datos;
+ 518 |     size_t i, j;
+ 519 | 
+ 520 |     if (marco < 0 || marco >= TOTAL_FRAMES || s->marcos[marco] == -1) {
+ 521 |         printf("[!] El marco %d no esta ocupado.\n", marco);
+ 522 |         return;
+ 523 |     }
+ 524 | 
+ 525 |     datos = s->memoria + (size_t)marco * PAGINA_BYTES;
+ 526 |     printf("\nMarco %d (PID %d, etiqueta %c, pagina virtual %d, offset %zu, %zu bytes):\n",
+ 527 |            marco, s->marcos[marco], s->etiqueta[marco],
+ 528 |            s->pagina_virtual[marco], s->offset[marco], s->bytes[marco]);
+ 529 | 
+ 530 |     for (i = 0; i < 64; i += 16) {
+ 531 |         printf("  %04zx  ", i);
+ 532 |         for (j = 0; j < 16; j++)
+ 533 |             printf("%02x ", datos[i + j]);
+ 534 |         printf(" |");
+ 535 |         for (j = 0; j < 16; j++) {
+ 536 |             unsigned char c = datos[i + j];
+ 537 |             putchar((c >= 32 && c < 127) ? c : '.');
+ 538 |         }
+ 539 |         printf("|\n");
+ 540 |     }
+ 541 | }
+ 542 | 
+ 543 | /* ----------------------------------------------------------------
+ 544 |  *  Procesos simulados (modos 1-4)
+ 545 |  * ---------------------------------------------------------------- */
+ 546 | 
+ 547 | static int agregar_proceso(Sistema *s, int pid, const char *nombre, int bloques) {
+ 548 |     int idx = buscar_slot_libre(s);
+ 549 |     Proceso *p;
  550 | 
- 551 |     offset = (off_t)bloque * PAGINA_BYTES;
- 552 |     destino = s->memoria + (size_t)marco * PAGINA_BYTES;
- 553 |     leidos = pread(fd, destino, PAGINA_BYTES, offset);
- 554 |     close(fd);
- 555 | 
- 556 |     if (leidos < 0) {
- 557 |         perror("pread");
- 558 |         return -1;
- 559 |     }
- 560 | 
- 561 |     memset(destino + leidos, 0, (size_t)(PAGINA_BYTES - leidos));
- 562 |     s->marcos[marco] = p->pid;
- 563 |     s->offset[marco] = (size_t)offset;
- 564 |     s->bytes[marco] = (size_t)leidos;
- 565 |     p->bloques_cargados++;
- 566 | 
- 567 |     printf("  [+] marco %3d  <- %s  bloque %d  offset %8zu  %zu bytes\n",
- 568 |            marco, p->nombre, bloque, (size_t)offset, (size_t)leidos);
- 569 |     return 0;
- 570 | }
- 571 | 
- 572 | /* Copia al buffer real todos los bloques pendientes de un proceso real */
- 573 | static int cargar_pendientes(Sistema *s, int idx) {
- 574 |     Proceso *p = &s->procesos[idx];
- 575 |     int cargados = 0;
- 576 | 
- 577 |     if (p->ruta[0] == '\0')
- 578 |         return 0;
- 579 | 
- 580 |     while (p->bloques_cargados < p->bloques_total) {
- 581 |         int libre = buscar_marco_libre(s);
- 582 |         if (libre < 0)
- 583 |             break; /* memoria fisica llena */
- 584 |         if (cargar_bloque_desde_archivo(s, idx, libre, p->bloques_cargados) != 0)
- 585 |             break;
- 586 |         cargados++;
- 587 |     }
- 588 |     return cargados;
- 589 | }
- 590 | 
- 591 | /* Registra un proceso real y copia sus bloques al buffer fisico */
- 592 | static int agregar_proceso_real(Sistema *s, const char *ruta, int pid,
- 593 |                                 int bloques, long duracion_ms) {
- 594 |     Proceso *p;
- 595 |     const char *nombre;
- 596 | 
- 597 |     if (s->num_procesos >= MAX_PROCESOS)
- 598 |         return -1;
- 599 | 
- 600 |     if (buscar_proceso(s, pid) != -1)
- 601 |         return -2;
+ 551 |     if (idx < 0)
+ 552 |         return -1;
+ 553 |     if (buscar_proceso(s, pid) != -1)
+ 554 |         return -2;
+ 555 |     if (bloques <= 0)
+ 556 |         return -3;
+ 557 | 
+ 558 |     p = &s->procesos[idx];
+ 559 |     p->pid = pid;
+ 560 |     strncpy(p->nombre, nombre, MAX_NOMBRE - 1);
+ 561 |     p->nombre[MAX_NOMBRE - 1] = '\0';
+ 562 |     p->bloques_total = bloques;
+ 563 |     p->bloques_cargados = 0;
+ 564 |     p->ruta[0] = '\0';
+ 565 |     p->tamano_bytes = 0;
+ 566 |     p->tabla_paginas = NULL;
+ 567 |     p->inicio_seg = 0.0;
+ 568 |     p->tiempo_real = 0.0;
+ 569 |     p->terminado = 0;
+ 570 |     p->ticks_iniciales = TICK_MIN;
+ 571 |     p->ticks_restantes = TICK_MIN;
+ 572 |     p->activo = 1;
+ 573 |     s->num_procesos++;
+ 574 | 
+ 575 |     asignar_memoria(s);
+ 576 |     return 0;
+ 577 | }
+ 578 | 
+ 579 | static void liberar_slot(Sistema *s, int idx) {
+ 580 |     Proceso *p = &s->procesos[idx];
+ 581 | 
+ 582 |     if (!p->activo)
+ 583 |         return;
+ 584 | 
+ 585 |     liberar_tabla_paginas(s, idx);
+ 586 |     printf("\n[-] Proceso [%c] (PID %d - '%s') termino: %d marcos liberados.\n",
+ 587 |            p->etiqueta, p->pid, p->nombre, p->bloques_total);
+ 588 | 
+ 589 |     p->activo = 0;
+ 590 |     p->pid = -1;
+ 591 |     p->ruta[0] = '\0';
+ 592 |     p->tamano_bytes = 0;
+ 593 |     p->etiqueta = (char)('A' + idx);
+ 594 |     p->ticks_restantes = 0;
+ 595 |     p->terminado = 0;
+ 596 |     s->num_procesos--;
+ 597 | }
+ 598 | 
+ 599 | static int liberar_proceso(Sistema *s, int pid) {
+ 600 |     int idx = buscar_proceso(s, pid);
+ 601 |     int j;
  602 | 
- 603 |     nombre = strrchr(ruta, '/');
- 604 |     nombre = (nombre != NULL) ? nombre + 1 : ruta;
+ 603 |     if (idx < 0)
+ 604 |         return -1;
  605 | 
- 606 |     p = &s->procesos[s->num_procesos];
- 607 |     p->pid = pid;
- 608 |     strncpy(p->nombre, nombre, MAX_NOMBRE - 1);
- 609 |     p->nombre[MAX_NOMBRE - 1] = '\0';
- 610 |     p->bloques_total = bloques;
- 611 |     p->bloques_cargados = 0;
- 612 |     strncpy(p->ruta, ruta, MAX_RUTA - 1);
- 613 |     p->ruta[MAX_RUTA - 1] = '\0';
- 614 |     p->inicio_seg = ahora_segundos();
- 615 |     p->duracion_sim_ms = duracion_ms;
- 616 |     p->tiempo_real = 0.0;
- 617 |     p->terminado = 0;
- 618 |     s->num_procesos++;
- 619 | 
- 620 |     cargar_pendientes(s, s->num_procesos - 1);
- 621 |     return 0;
- 622 | }
- 623 | 
- 624 | /* Estado del modo de carga real: marcos, tiempos y bytes copiados */
- 625 | static void mostrar_estado_carga(const Sistema *s) {
- 626 |     int i;
- 627 |     size_t ocupados = 0;
+ 606 |     liberar_slot(s, idx);
+ 607 |     asignar_memoria(s);
+ 608 |     for (j = 0; j < MAX_PROCESOS; j++) {
+ 609 |         if (s->procesos[j].activo && s->procesos[j].ruta[0] != '\0')
+ 610 |             cargar_pendientes(s, j);
+ 611 |     }
+ 612 |     return 0;
+ 613 | }
+ 614 | 
+ 615 | void modo_crear(Sistema *s) {
+ 616 |     int pid, bloques;
+ 617 |     char nombre[MAX_NOMBRE];
+ 618 |     char linea[128];
+ 619 |     char respuesta;
+ 620 | 
+ 621 |     do {
+ 622 |         if (s->num_procesos >= MAX_PROCESOS) {
+ 623 |             printf("\n[!] Cola de procesos llena (maximo %d).\n", MAX_PROCESOS);
+ 624 |             return;
+ 625 |         }
+ 626 | 
+ 627 |         printf("\n--- CREAR NUEVO PROCESO ---\n");
  628 | 
- 629 |     printf("\n============================================================\n");
- 630 |     printf("  CARGA REAL DE BINARIOS EN MEMORIA FISICA\n");
- 631 |     printf("============================================================\n");
- 632 |     printf("Marcos: %d x %d bytes = %.2f MiB\n\n", TOTAL_FRAMES, PAGINA_BYTES,
- 633 |            (double)TOTAL_FRAMES * PAGINA_BYTES / (1024.0 * 1024.0));
- 634 | 
- 635 |     for (i = 0; i < TOTAL_FRAMES; i++) {
- 636 |         if (i % 16 == 0)
- 637 |             printf("%3d: ", i);
- 638 |         if (s->marcos[i] == -1)
- 639 |             printf(GRIS " .   " RESET);
- 640 |         else {
- 641 |             printf(VERDE "%6d" RESET, s->marcos[i]);
- 642 |             ocupados++;
- 643 |         }
- 644 |         if (i % 16 == 15)
- 645 |             printf("\n");
- 646 |     }
- 647 |     printf("\nMarcos ocupados: %zu de %d\n\n", ocupados, TOTAL_FRAMES);
- 648 | 
- 649 |     printf("%-8s | %-24s | %5s | %5s | %9s | %9s | %s\n",
- 650 |            "PID", "Archivo", "Blq", "Carg", "Real(s)", "+Sim(s)", "Estado");
- 651 |     printf("--------------------------------------------------------------------------------\n");
- 652 | 
- 653 |     if (s->num_procesos == 0) {
- 654 |         printf("(sin procesos)\n");
- 655 |     } else {
- 656 |         for (i = 0; i < s->num_procesos; i++) {
- 657 |             const Proceso *p = &s->procesos[i];
- 658 |             const char *estado;
- 659 |             double simulado = p->duracion_sim_ms / 1000.0 - p->tiempo_real;
+ 629 |         printf("PID: ");
+ 630 |         if (fgets(linea, sizeof(linea), stdin) == NULL) return;
+ 631 |         pid = atoi(linea);
+ 632 |         if (pid <= 0) {
+ 633 |             printf("[!] PID invalido.\n");
+ 634 |             continue;
+ 635 |         }
+ 636 | 
+ 637 |         if (buscar_proceso(s, pid) != -1) {
+ 638 |             printf("[!] Ya existe un proceso con PID %d.\n", pid);
+ 639 |             continue;
+ 640 |         }
+ 641 | 
+ 642 |         printf("Nombre: ");
+ 643 |         if (fgets(nombre, sizeof(nombre), stdin) == NULL) return;
+ 644 |         nombre[strcspn(nombre, "\n")] = '\0';
+ 645 | 
+ 646 |         printf("Bloques (>=1): ");
+ 647 |         if (fgets(linea, sizeof(linea), stdin) == NULL) return;
+ 648 |         bloques = atoi(linea);
+ 649 | 
+ 650 |         switch (agregar_proceso(s, pid, nombre, bloques)) {
+ 651 |             case -1: printf("[!] Cola llena.\n"); break;
+ 652 |             case -2: printf("[!] PID duplicado.\n"); break;
+ 653 |             case -3: printf("[!] Bloques invalidos.\n"); break;
+ 654 |             default:
+ 655 |                 printf("[+] Proceso '%s' agregado como [%c].\n", nombre,
+ 656 |                        s->procesos[buscar_proceso(s, pid)].etiqueta);
+ 657 |                 mostrar_estado(s);
+ 658 |                 break;
+ 659 |         }
  660 | 
- 661 |             if (simulado < 0.0)
- 662 |                 simulado = 0.0;
- 663 | 
- 664 |             if (p->terminado)
- 665 |                 estado = AMARILLO "TERMINADO (esperando descarga)" RESET;
- 666 |             else if (p->bloques_cargados >= p->bloques_total)
- 667 |                 estado = VERDE "EN MEMORIA" RESET;
- 668 |             else
- 669 |                 estado = ROJO "PARCIAL" RESET;
- 670 | 
- 671 |             printf("%-8d | %-24.24s | %5d | %5d | %9.3f | %9.3f | %s\n",
- 672 |                    p->pid, p->nombre, p->bloques_total, p->bloques_cargados,
- 673 |                    p->tiempo_real, simulado, estado);
- 674 |         }
- 675 |     }
- 676 |     printf("--------------------------------------------------------------------------------\n");
- 677 | 
- 678 |     printf("Detalle de marcos ocupados (maximo 24):\n");
- 679 |     ocupados = 0;
- 680 |     for (i = 0; i < TOTAL_FRAMES && ocupados < 24; i++) {
- 681 |         if (s->marcos[i] != -1) {
- 682 |             printf("  marco %3d: PID %d, offset %8zu, %4zu bytes\n",
- 683 |                    i, s->marcos[i], s->offset[i], s->bytes[i]);
- 684 |             ocupados++;
- 685 |         }
- 686 |     }
- 687 |     printf("\n");
- 688 | }
- 689 | 
- 690 | /* Volcado hexadecimal de un marco para verificar los bytes copiados */
- 691 | static void mostrar_marco(const Sistema *s, int marco) {
- 692 |     const unsigned char *datos;
- 693 |     size_t i, j;
- 694 | 
- 695 |     if (marco < 0 || marco >= TOTAL_FRAMES || s->marcos[marco] == -1) {
- 696 |         printf("[!] El marco %d no esta ocupado.\n", marco);
- 697 |         return;
- 698 |     }
- 699 | 
- 700 |     datos = s->memoria + (size_t)marco * PAGINA_BYTES;
- 701 |     printf("\nMarco %d (PID %d, offset %zu, %zu bytes):\n",
- 702 |            marco, s->marcos[marco], s->offset[marco], s->bytes[marco]);
- 703 | 
- 704 |     for (i = 0; i < 64; i += 16) {
- 705 |         printf("  %04zx  ", i);
- 706 |         for (j = 0; j < 16; j++)
- 707 |             printf("%02x ", datos[i + j]);
- 708 |         printf(" |");
- 709 |         for (j = 0; j < 16; j++) {
- 710 |             unsigned char c = datos[i + j];
- 711 |             putchar((c >= 32 && c < 127) ? c : '.');
- 712 |         }
- 713 |         printf("|\n");
- 714 |     }
- 715 | }
- 716 | 
- 717 | /*
- 718 |  * Lanza un binario real: valida la ruta, crea un hijo que ejecuta
- 719 |  * execv con los argumentos dados y copia byte a byte cada bloque
- 720 |  * del archivo al buffer fisico del simulador.
- 721 |  */
- 722 | static int ejecutar_binario(Sistema *s, int argc, char **argv, int start) {
- 723 |     struct stat st;
- 724 |     char *args[MAX_ARGS];
- 725 |     char *ruta;
- 726 |     int nargs = 0;
- 727 |     int bloques;
- 728 |     long duracion;
- 729 |     pid_t hijo;
- 730 | 
- 731 |     if (start >= argc) {
- 732 |         printf("[!] Uso: e <ruta_del_ejecutable> [argumentos...]\n");
- 733 |         return -1;
- 734 |     }
- 735 |     ruta = argv[start];
- 736 | 
- 737 |     if (!es_ejecutable(ruta)) {
- 738 |         printf("[!] '%s' no es un archivo ejecutable valido.\n", ruta);
- 739 |         return -1;
- 740 |     }
- 741 | 
- 742 |     if (stat(ruta, &st) != 0) {
- 743 |         perror("stat");
- 744 |         return -1;
- 745 |     }
- 746 | 
- 747 |     bloques = (int)((st.st_size + PAGINA_BYTES - 1) / PAGINA_BYTES);
- 748 |     if (bloques < 1)
- 749 |         bloques = 1;
- 750 | 
- 751 |     while (start + nargs < argc && nargs < MAX_ARGS - 1) {
- 752 |         args[nargs] = argv[start + nargs];
- 753 |         nargs++;
- 754 |     }
- 755 |     args[nargs] = NULL;
- 756 | 
- 757 |     duracion = (long)duracion_aleatoria();
+ 661 |         if (s->num_procesos >= MAX_PROCESOS) {
+ 662 |             printf("\n[!] Cola de procesos llena (maximo %d).\n", MAX_PROCESOS);
+ 663 |             return;
+ 664 |         }
+ 665 | 
+ 666 |         printf("\nAgregar otro proceso? (s/n): ");
+ 667 |         if (fgets(linea, sizeof(linea), stdin) == NULL) return;
+ 668 |         respuesta = linea[0];
+ 669 | 
+ 670 |     } while (respuesta == 's' || respuesta == 'S');
+ 671 | }
+ 672 | 
+ 673 | void modo_liberar(Sistema *s) {
+ 674 |     int pid;
+ 675 |     char linea[128];
+ 676 | 
+ 677 |     if (s->num_procesos == 0) {
+ 678 |         printf("\n[!] No hay procesos activos.\n");
+ 679 |         return;
+ 680 |     }
+ 681 | 
+ 682 |     printf("\n--- FINALIZAR PROCESO ---\n");
+ 683 |     printf("PID a finalizar: ");
+ 684 |     if (fgets(linea, sizeof(linea), stdin) == NULL) return;
+ 685 |     pid = atoi(linea);
+ 686 | 
+ 687 |     if (liberar_proceso(s, pid) == -1)
+ 688 |         printf("[!] No se encontro proceso con PID %d.\n", pid);
+ 689 | }
+ 690 | 
+ 691 | static void menu_mostrar_opciones(void) {
+ 692 |     printf("\n1. Agregar proceso\n");
+ 693 |     printf("2. Liberar proceso\n");
+ 694 |     printf("3. Ver estado\n");
+ 695 |     printf("4. Salir\n");
+ 696 |     printf("Seleccione: ");
+ 697 | }
+ 698 | 
+ 699 | void modo_menu(Sistema *s) {
+ 700 |     int opcion;
+ 701 |     char linea[128];
+ 702 |     int pid, bloques;
+ 703 |     char nombre[MAX_NOMBRE];
+ 704 | 
+ 705 |     do {
+ 706 |         mostrar_estado(s);
+ 707 |         menu_mostrar_opciones();
+ 708 | 
+ 709 |         if (fgets(linea, sizeof(linea), stdin) == NULL) break;
+ 710 |         opcion = atoi(linea);
+ 711 | 
+ 712 |         switch (opcion) {
+ 713 |             case 1:
+ 714 |                 if (s->num_procesos >= MAX_PROCESOS) {
+ 715 |                     printf("[!] Cola de procesos llena (maximo %d).\n", MAX_PROCESOS);
+ 716 |                     break;
+ 717 |                 }
+ 718 |                 printf("PID: ");
+ 719 |                 if (fgets(linea, sizeof(linea), stdin) == NULL) return;
+ 720 |                 pid = atoi(linea);
+ 721 |                 if (pid <= 0) { printf("[!] PID invalido.\n"); break; }
+ 722 |                 if (buscar_proceso(s, pid) != -1) {
+ 723 |                     printf("[!] Ya existe un proceso con PID %d.\n", pid);
+ 724 |                     break;
+ 725 |                 }
+ 726 |                 printf("Nombre: ");
+ 727 |                 if (fgets(nombre, sizeof(nombre), stdin) == NULL) return;
+ 728 |                 nombre[strcspn(nombre, "\n")] = '\0';
+ 729 |                 printf("Bloques (>=1): ");
+ 730 |                 if (fgets(linea, sizeof(linea), stdin) == NULL) return;
+ 731 |                 bloques = atoi(linea);
+ 732 |                 switch (agregar_proceso(s, pid, nombre, bloques)) {
+ 733 |                     case -1: printf("[!] Cola llena.\n"); break;
+ 734 |                     case -2: printf("[!] PID duplicado.\n"); break;
+ 735 |                     case -3: printf("[!] Bloques invalidos.\n"); break;
+ 736 |                     default: printf("[+] Proceso '%s' agregado.\n", nombre); break;
+ 737 |                 }
+ 738 |                 break;
+ 739 | 
+ 740 |             case 2:
+ 741 |                 if (s->num_procesos == 0) {
+ 742 |                     printf("[!] No hay procesos activos.\n");
+ 743 |                     break;
+ 744 |                 }
+ 745 |                 printf("PID a finalizar: ");
+ 746 |                 if (fgets(linea, sizeof(linea), stdin) == NULL) return;
+ 747 |                 pid = atoi(linea);
+ 748 |                 if (liberar_proceso(s, pid) == -1)
+ 749 |                     printf("[!] No se encontro proceso con PID %d.\n", pid);
+ 750 |                 break;
+ 751 | 
+ 752 |             case 3:
+ 753 |                 break;
+ 754 | 
+ 755 |             case 4:
+ 756 |                 printf("Saliendo del menu...\n");
+ 757 |                 break;
  758 | 
- 759 |     hijo = fork();
- 760 |     if (hijo < 0) {
- 761 |         perror("fork");
- 762 |         return -1;
- 763 |     }
- 764 | 
- 765 |     if (hijo == 0) {
- 766 |         execv(ruta, args);
- 767 |         perror("execv");
- 768 |         _exit(127);
- 769 |     }
- 770 | 
- 771 |     if (agregar_proceso_real(s, ruta, (int)hijo, bloques, duracion) != 0) {
- 772 |         kill(hijo, SIGTERM);
- 773 |         waitpid(hijo, NULL, 0);
- 774 |         printf("[!] No se pudo registrar '%s' (cola llena o PID duplicado).\n", ruta);
- 775 |         return -1;
- 776 |     }
- 777 | 
- 778 |     printf("[+] Ejecutando '%s': PID %d, %d bloques, t simulado %ld ms\n",
- 779 |            ruta, (int)hijo, bloques, duracion);
- 780 |     return 0;
- 781 | }
- 782 | 
- 783 | /* Recolecta hijos terminados; anota el tiempo real, aun sin descargar */
- 784 | static int reapear_hijos(Sistema *s) {
- 785 |     int cambios = 0;
- 786 |     int estado;
- 787 |     int idx;
- 788 |     pid_t pid;
- 789 | 
- 790 |     while ((pid = waitpid(-1, &estado, WNOHANG)) > 0) {
- 791 |         idx = buscar_proceso(s, (int)pid);
- 792 |         if (idx != -1) {
- 793 |             s->procesos[idx].terminado = 1;
- 794 |             s->procesos[idx].tiempo_real =
- 795 |                 ahora_segundos() - s->procesos[idx].inicio_seg;
- 796 |             cambios = 1;
- 797 |         }
- 798 |     }
- 799 |     return cambios;
- 800 | }
- 801 | 
- 802 | /* Descarga los procesos cuyo tiempo real + simulado ya se cumplio */
- 803 | static int descargar_procesos(Sistema *s) {
- 804 |     double ahora = ahora_segundos();
- 805 |     double transcurrido;
- 806 |     double simulado;
- 807 |     int cambios = 0;
- 808 |     int i = 0;
- 809 | 
- 810 |     while (i < s->num_procesos) {
- 811 |         Proceso *p = &s->procesos[i];
+ 759 |             default:
+ 760 |                 printf("[!] Opcion invalida.\n");
+ 761 |                 break;
+ 762 |         }
+ 763 |     } while (opcion != 4);
+ 764 | }
+ 765 | 
+ 766 | void modo_auto(Sistema *s) {
+ 767 |     printf("\n>>> MODO AUTOMATICO - Demostracion de paginacion <<<\n");
+ 768 |     usleep(800000);
+ 769 | 
+ 770 |     printf("\n[1] Creando procesos...\n");
+ 771 |     agregar_proceso(s, 100, "navegador", 5);
+ 772 |     mostrar_estado(s);
+ 773 |     usleep(1200000);
+ 774 |     agregar_proceso(s, 200, "editor", 3);
+ 775 |     mostrar_estado(s);
+ 776 |     usleep(1200000);
+ 777 |     agregar_proceso(s, 300, "terminal", 4);
+ 778 |     mostrar_estado(s);
+ 779 |     usleep(1200000);
+ 780 | 
+ 781 |     printf("\n[2] Agregando mas procesos...\n");
+ 782 |     agregar_proceso(s, 400, "servidor", 3);
+ 783 |     mostrar_estado(s);
+ 784 |     usleep(1200000);
+ 785 |     agregar_proceso(s, 500, "compilador", 2);
+ 786 |     mostrar_estado(s);
+ 787 |     usleep(1200000);
+ 788 | 
+ 789 |     printf("\n[3] Liberando proceso 'editor' (PID 200)...\n");
+ 790 |     liberar_proceso(s, 200);
+ 791 |     mostrar_estado(s);
+ 792 |     usleep(1200000);
+ 793 | 
+ 794 |     printf("\n[4] Liberando 'terminal' (PID 300) y creando 'juego' (PID 600)...\n");
+ 795 |     liberar_proceso(s, 300);
+ 796 |     agregar_proceso(s, 600, "juego", 6);
+ 797 |     mostrar_estado(s);
+ 798 |     usleep(1200000);
+ 799 | 
+ 800 |     printf("\n[5] Intentando crear proceso que excede la memoria disponible...\n");
+ 801 |     agregar_proceso(s, 700, "gigante", 15);
+ 802 |     mostrar_estado(s);
+ 803 |     usleep(1200000);
+ 804 | 
+ 805 |     printf("\n[6] Liberando todos los procesos...\n");
+ 806 |     liberar_proceso(s, 100);
+ 807 |     liberar_proceso(s, 400);
+ 808 |     liberar_proceso(s, 500);
+ 809 |     liberar_proceso(s, 600);
+ 810 |     liberar_proceso(s, 700);
+ 811 |     mostrar_estado(s);
  812 | 
- 813 |         transcurrido = ahora - p->inicio_seg;
- 814 |         if (p->terminado && transcurrido * 1000.0 >= (double)p->duracion_sim_ms) {
- 815 |             simulado = p->duracion_sim_ms / 1000.0 - p->tiempo_real;
- 816 |             if (simulado < 0.0)
- 817 |                 simulado = 0.0;
- 818 | 
- 819 |             printf("\n[-] Descargando '%s' (PID %d): real %.3f s + %.3f s (simulado)\n",
- 820 |                    p->nombre, p->pid, p->tiempo_real, simulado);
- 821 |             liberar_proceso(s, p->pid);
- 822 |             cambios = 1;
- 823 |         } else {
- 824 |             i++;
- 825 |         }
- 826 |     }
- 827 |     return cambios;
- 828 | }
- 829 | 
- 830 | /* Termina los hijos reales y deja el sistema listo para reutilizarlo */
- 831 | static void terminar_todos(Sistema *s) {
- 832 |     int i;
- 833 | 
- 834 |     for (i = 0; i < s->num_procesos; i++)
- 835 |         kill((pid_t)s->procesos[i].pid, SIGTERM);
- 836 | 
- 837 |     for (i = 0; i < s->num_procesos; i++)
- 838 |         waitpid((pid_t)s->procesos[i].pid, NULL, 0);
- 839 | 
- 840 |     sistema_limpiar(s);
- 841 |     printf("[+] Todos los procesos terminados y la memoria fue liberada.\n");
- 842 | }
- 843 | 
- 844 | /* Divide una linea en argumentos separados por espacios */
- 845 | static int dividir_comandos(char *linea, char **argv, int max) {
- 846 |     int n = 0;
- 847 |     char *p = linea;
- 848 | 
- 849 |     while (*p != '\0' && n < max - 1) {
- 850 |         while (*p == ' ' || *p == '\t')
- 851 |             p++;
- 852 |         if (*p == '\0')
- 853 |             break;
- 854 |         argv[n++] = p;
- 855 |         while (*p != '\0' && *p != ' ' && *p != '\t')
- 856 |             p++;
- 857 |         if (*p != '\0')
- 858 |             *p++ = '\0';
- 859 |     }
- 860 |     argv[n] = NULL;
- 861 |     return n;
- 862 | }
- 863 | 
- 864 | /*
- 865 |  * Modo 5: carga efectiva de binarios. Mantiene la interfaz no bloqueante
- 866 |  * para lanzar mas ejecutables mientras los anteriores siguen cargados.
- 867 |  */
- 868 | void modo_fork(Sistema *s, int argc, char **argv) {
- 869 |     char linea[512];
- 870 |     char *args[MAX_ARGS];
- 871 |     fd_set rfds;
- 872 |     struct timeval tv;
- 873 |     int listo;
- 874 |     int mostrar_prompt = 1;
- 875 |     int i;
- 876 | 
- 877 |     srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
- 878 | 
- 879 |     for (i = 2; i < argc; i++)
- 880 |         ejecutar_binario(s, argc, argv, i);
- 881 | 
- 882 |     printf("\n=== MODO 5: CARGA REAL DE BINARIOS ===\n");
- 883 |     printf("Comandos:\n");
- 884 |     printf("  e <ruta> [args]  ejecutar un binario real (con argumentos)\n");
- 885 |     printf("  v <marco>        volcar 64 bytes de un marco ocupado\n");
- 886 |     printf("  l                mostrar el estado\n");
- 887 |     printf("  t                terminar todos los procesos\n");
- 888 |     printf("  q                salir\n\n");
- 889 | 
- 890 |     mostrar_estado_carga(s);
- 891 | 
- 892 |     while (1) {
- 893 |         if (reapear_hijos(s) || descargar_procesos(s)) {
- 894 |             mostrar_estado_carga(s);
- 895 |             mostrar_prompt = 1;
- 896 |         }
+ 813 |     printf(">>> DEMO COMPLETADA <<<\n");
+ 814 | }
+ 815 | 
+ 816 | /* ----------------------------------------------------------------
+ 817 |  *  Carga real de binarios (modo 5)
+ 818 |  * ---------------------------------------------------------------- */
+ 819 | 
+ 820 | static double ahora_segundos(void) {
+ 821 |     struct timespec ts;
+ 822 | 
+ 823 |     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+ 824 |         return 0.0;
+ 825 |     return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
+ 826 | }
+ 827 | 
+ 828 | static unsigned int duracion_aleatoria(void) {
+ 829 |     return (unsigned int)(TICK_MIN + (rand() % (TICK_MAX - TICK_MIN + 1)));
+ 830 | }
+ 831 | 
+ 832 | static int es_ejecutable(const char *ruta) {
+ 833 |     struct stat st;
+ 834 | 
+ 835 |     if (stat(ruta, &st) != 0 || !S_ISREG(st.st_mode))
+ 836 |         return 0;
+ 837 |     if (access(ruta, X_OK) != 0)
+ 838 |         return 0;
+ 839 |     return 1;
+ 840 | }
+ 841 | 
+ 842 | /* Valida la cabecera ELF; devuelve el fd abierto o -1 */
+ 843 | static int validar_elf(const char *ruta, size_t *tamano) {
+ 844 |     unsigned char ident[EI_NIDENT];
+ 845 |     struct stat st;
+ 846 |     int fd;
+ 847 | 
+ 848 |     fd = open(ruta, O_RDONLY);
+ 849 |     if (fd < 0) {
+ 850 |         perror("open");
+ 851 |         return -1;
+ 852 |     }
+ 853 |     if (fstat(fd, &st) != 0) {
+ 854 |         perror("fstat");
+ 855 |         close(fd);
+ 856 |         return -1;
+ 857 |     }
+ 858 |     if (st.st_size < (off_t)sizeof(Elf64_Ehdr)) {
+ 859 |         printf("[!] '%s' es demasiado pequeno para ser un ELF.\n", ruta);
+ 860 |         close(fd);
+ 861 |         return -1;
+ 862 |     }
+ 863 |     if (read(fd, ident, EI_NIDENT) != EI_NIDENT) {
+ 864 |         perror("read");
+ 865 |         close(fd);
+ 866 |         return -1;
+ 867 |     }
+ 868 |     if (ident[EI_MAG0] != ELFMAG0 || ident[EI_MAG1] != ELFMAG1 ||
+ 869 |         ident[EI_MAG2] != ELFMAG2 || ident[EI_MAG3] != ELFMAG3) {
+ 870 |         printf("[!] '%s' no es un ejecutable ELF valido.\n", ruta);
+ 871 |         close(fd);
+ 872 |         return -1;
+ 873 |     }
+ 874 |     if (lseek(fd, 0, SEEK_SET) < 0) {
+ 875 |         perror("lseek");
+ 876 |         close(fd);
+ 877 |         return -1;
+ 878 |     }
+ 879 |     *tamano = (size_t)st.st_size;
+ 880 |     return fd;
+ 881 | }
+ 882 | 
+ 883 | /* Copia una pagina del ELF al marco y registra la entrada de pagina */
+ 884 | static int cargar_pagina(Sistema *s, int idx, int fd, int pagina, int marco) {
+ 885 |     unsigned char *destino = s->memoria + (size_t)marco * PAGINA_BYTES;
+ 886 |     ssize_t leidos = pread(fd, destino, PAGINA_BYTES, (off_t)pagina * PAGINA_BYTES);
+ 887 | 
+ 888 |     if (leidos < 0) {
+ 889 |         perror("pread");
+ 890 |         return -1;
+ 891 |     }
+ 892 |     memset(destino + leidos, 0, (size_t)(PAGINA_BYTES - leidos));
+ 893 |     s->offset[marco] = (size_t)pagina * PAGINA_BYTES;
+ 894 |     s->bytes[marco] = (size_t)leidos;
+ 895 |     if (insertar_entrada_pagina(s, idx, pagina, marco) != 0)
+ 896 |         return -1;
  897 | 
- 898 |         if (mostrar_prompt) {
- 899 |             printf("fork> ");
- 900 |             fflush(stdout);
- 901 |             mostrar_prompt = 0;
- 902 |         }
- 903 | 
- 904 |         FD_ZERO(&rfds);
- 905 |         FD_SET(STDIN_FILENO, &rfds);
- 906 |         tv.tv_sec = 0;
- 907 |         tv.tv_usec = ESPERA_SELECT_US;
- 908 | 
- 909 |         listo = select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv);
- 910 | 
- 911 |         if (listo < 0) {
- 912 |             if (errno == EINTR)
- 913 |                 continue;
- 914 |             perror("select");
- 915 |             break;
- 916 |         }
- 917 | 
- 918 |         if (listo == 0)
- 919 |             continue;
- 920 | 
- 921 |         if (fgets(linea, sizeof(linea), stdin) == NULL)
- 922 |             break;
- 923 | 
- 924 |         linea[strcspn(linea, "\n")] = '\0';
- 925 | 
- 926 |         if (linea[0] == 'q' || linea[0] == 'Q') {
- 927 |             break;
- 928 |         } else if (linea[0] == 't' || linea[0] == 'T') {
- 929 |             terminar_todos(s);
- 930 |             mostrar_estado_carga(s);
- 931 |         } else if (linea[0] == 'l' || linea[0] == 'L' || linea[0] == '\0') {
- 932 |             mostrar_estado_carga(s);
- 933 |         } else if (linea[0] == 'e' || linea[0] == 'E') {
- 934 |             int n = dividir_comandos(linea + 1, args, MAX_ARGS);
- 935 |             if (n < 1)
- 936 |                 printf("[!] Uso: e <ruta_del_ejecutable> [argumentos...]\n");
- 937 |             else
- 938 |                 ejecutar_binario(s, n, args, 0);
- 939 |             mostrar_estado_carga(s);
- 940 |         } else if (linea[0] == 'v' || linea[0] == 'V') {
- 941 |             mostrar_marco(s, atoi(linea + 1));
- 942 |         } else {
- 943 |             printf("[!] Comando no reconocido.\n");
- 944 |         }
- 945 | 
- 946 |         mostrar_prompt = 1;
- 947 |     }
- 948 | 
- 949 |     terminar_todos(s);
- 950 |     printf("Saliendo del modo fork.\n");
- 951 | }
- 952 | 
- 953 | /* ----------------------------------------------------------------
- 954 |  *  Uso del programa
- 955 |  * ---------------------------------------------------------------- */
- 956 | void uso(const char *prog) {
- 957 |     fprintf(stderr,
- 958 |         "Uso: %s <opcion>\n\n"
- 959 |         "Opciones:\n"
- 960 |         "  1   Crear nuevo proceso (solicita PID, nombre, bloques)\n"
- 961 |         "  2   Finalizar proceso (solicita PID)\n"
- 962 |         "  3   Ejecutar demostracion automatica\n"
- 963 |         "  4   Menu interactivo (agregar, liberar, ver estado)\n"
- 964 |         "  5   Cargar y ejecutar binarios reales desde rutas\n"
- 965 |         "\n"
- 966 |         "Ejemplo: %s 3\n"
- 967 |         "Ejemplo carga real: %s 5 /bin/ls /bin/true\n"
- 968 |         "Dentro del modo 5: e /bin/sleep 5 (ruta con argumentos)\n",
- 969 |         prog, prog, prog);
- 970 | }
- 971 | 
- 972 | /* ----------------------------------------------------------------
- 973 |  *  Main
- 974 |  * ---------------------------------------------------------------- */
- 975 | int main(int argc, char **argv) {
- 976 |     Sistema s;
- 977 | 
- 978 |     if (argc < 2) {
- 979 |         uso(argv[0]);
- 980 |         return 1;
- 981 |     }
- 982 | 
- 983 |     sistema_init(&s);
+ 898 |     printf("  [+] marco %3d  <- %s  pagina %d  offset %8zu  %zu bytes\n",
+ 899 |            marco, s->procesos[idx].nombre, pagina, s->offset[marco], s->bytes[marco]);
+ 900 |     return 0;
+ 901 | }
+ 902 | 
+ 903 | /* Copia las paginas pendientes de un proceso real (carga atomica: todas) */
+ 904 | static int cargar_pendientes(Sistema *s, int idx) {
+ 905 |     Proceso *p = &s->procesos[idx];
+ 906 |     int fd;
+ 907 | 
+ 908 |     if (p->ruta[0] == '\0')
+ 909 |         return 0;
+ 910 |     fd = open(p->ruta, O_RDONLY);
+ 911 |     if (fd < 0)
+ 912 |         return -1;
+ 913 | 
+ 914 |     while (p->bloques_cargados < p->bloques_total) {
+ 915 |         int libre = buscar_marco_libre(s);
+ 916 |         if (libre < 0)
+ 917 |             break;
+ 918 |         if (cargar_pagina(s, idx, fd, p->bloques_cargados, libre) != 0)
+ 919 |             break;
+ 920 |     }
+ 921 |     close(fd);
+ 922 |     return p->bloques_cargados;
+ 923 | }
+ 924 | 
+ 925 | /* Registra el proceso real y copia todas sus paginas desde el fd */
+ 926 | static int agregar_proceso_real(Sistema *s, const char *ruta, int pid,
+ 927 |                                 int paginas, size_t tamano, int fd, int ticks) {
+ 928 |     int idx = buscar_slot_libre(s);
+ 929 |     Proceso *p;
+ 930 |     const char *nombre;
+ 931 |     int i;
+ 932 | 
+ 933 |     if (idx < 0)
+ 934 |         return -1;
+ 935 | 
+ 936 |     nombre = strrchr(ruta, '/');
+ 937 |     nombre = (nombre != NULL) ? nombre + 1 : ruta;
+ 938 | 
+ 939 |     p = &s->procesos[idx];
+ 940 |     p->pid = pid;
+ 941 |     strncpy(p->nombre, nombre, MAX_NOMBRE - 1);
+ 942 |     p->nombre[MAX_NOMBRE - 1] = '\0';
+ 943 |     p->bloques_total = paginas;
+ 944 |     p->bloques_cargados = 0;
+ 945 |     strncpy(p->ruta, ruta, MAX_RUTA - 1);
+ 946 |     p->ruta[MAX_RUTA - 1] = '\0';
+ 947 |     p->tamano_bytes = tamano;
+ 948 |     p->tabla_paginas = NULL;
+ 949 |     p->inicio_seg = ahora_segundos();
+ 950 |     p->tiempo_real = 0.0;
+ 951 |     p->terminado = 0;
+ 952 |     p->ticks_iniciales = ticks;
+ 953 |     p->ticks_restantes = ticks;
+ 954 |     p->activo = 1;
+ 955 |     s->num_procesos++;
+ 956 | 
+ 957 |     for (i = 0; i < paginas; i++) {
+ 958 |         int marco = buscar_marco_libre(s);
+ 959 |         if (marco < 0 || cargar_pagina(s, idx, fd, i, marco) != 0)
+ 960 |             break;
+ 961 |     }
+ 962 |     return 0;
+ 963 | }
+ 964 | 
+ 965 | /* Divide una linea en tokens */
+ 966 | static int dividir_comandos(char *linea, char **argv, int max) {
+ 967 |     int n = 0;
+ 968 |     char *p = linea;
+ 969 | 
+ 970 |     while (*p != '\0' && n < max - 1) {
+ 971 |         while (*p == ' ' || *p == '\t')
+ 972 |             p++;
+ 973 |         if (*p == '\0')
+ 974 |             break;
+ 975 |         argv[n++] = p;
+ 976 |         while (*p != '\0' && *p != ' ' && *p != '\t')
+ 977 |             p++;
+ 978 |         if (*p != '\0')
+ 979 |             *p++ = '\0';
+ 980 |     }
+ 981 |     argv[n] = NULL;
+ 982 |     return n;
+ 983 | }
  984 | 
- 985 |     switch (atoi(argv[1])) {
- 986 |         case 1:
- 987 |             mostrar_estado(&s);
- 988 |             modo_crear(&s);
- 989 |             mostrar_estado(&s);
- 990 |             break;
- 991 |         case 2:
- 992 |             mostrar_estado(&s);
- 993 |             modo_liberar(&s);
- 994 |             mostrar_estado(&s);
- 995 |             break;
- 996 |         case 3:
- 997 |             modo_auto(&s);
- 998 |             break;
- 999 |         case 4:
-1000 |             modo_menu(&s);
-1001 |             break;
-1002 |         case 5:
-1003 |             modo_fork(&s, argc, argv);
-1004 |             break;
-1005 |         default:
-1006 |             uso(argv[0]);
-1007 |             sistema_destruir(&s);
-1008 |             return 1;
-1009 |     }
-1010 | 
-1011 |     sistema_destruir(&s);
-1012 |     return 0;
-1013 | }
+ 985 | /* Lanza un ELF real con execv y carga sus paginas en marcos fisicos */
+ 986 | static int ejecutar_binario(Sistema *s, int argc, char **argv, int start) {
+ 987 |     char *args[MAX_ARGS];
+ 988 |     char *ruta;
+ 989 |     size_t tamano = 0;
+ 990 |     int paginas, fd, nargs = 0;
+ 991 |     int ticks;
+ 992 |     pid_t hijo;
+ 993 | 
+ 994 |     if (start >= argc) {
+ 995 |         printf("[!] Uso: e <ruta> [argumentos...]\n");
+ 996 |         return -1;
+ 997 |     }
+ 998 |     ruta = argv[start];
+ 999 |     if (!es_ejecutable(ruta)) {
+1000 |         printf("[!] '%s' no es un archivo ejecutable valido.\n", ruta);
+1001 |         return -1;
+1002 |     }
+1003 | 
+1004 |     fd = validar_elf(ruta, &tamano);
+1005 |     if (fd < 0)
+1006 |         return -1;
+1007 | 
+1008 |     paginas = (int)((tamano + PAGINA_BYTES - 1) / PAGINA_BYTES);
+1009 |     if (paginas < 1)
+1010 |         paginas = 1;
+1011 | 
+1012 |     if (paginas > contar_marcos_libres(s)) {
+1013 |         printf("[!] Memoria insuficiente para '%s': necesita %d paginas, hay %d marcos libres.\n",
+1014 |                ruta, paginas, contar_marcos_libres(s));
+1015 |         close(fd);
+1016 |         return -1;
+1017 |     }
+1018 |     if (buscar_slot_libre(s) < 0) {
+1019 |         printf("[!] Limite de procesos simultaneos alcanzado (%d).\n", MAX_PROCESOS);
+1020 |         close(fd);
+1021 |         return -1;
+1022 |     }
+1023 | 
+1024 |     while (start + nargs < argc && nargs < MAX_ARGS - 1) {
+1025 |         args[nargs] = argv[start + nargs];
+1026 |         nargs++;
+1027 |     }
+1028 |     args[nargs] = NULL;
+1029 |     ticks = (int)duracion_aleatoria();
+1030 | 
+1031 |     hijo = fork();
+1032 |     if (hijo < 0) {
+1033 |         perror("fork");
+1034 |         close(fd);
+1035 |         return -1;
+1036 |     }
+1037 |     if (hijo == 0) {
+1038 |         close(fd);
+1039 |         execv(ruta, args);
+1040 |         perror("execv");
+1041 |         _exit(127);
+1042 |     }
+1043 | 
+1044 |     if (agregar_proceso_real(s, ruta, (int)hijo, paginas, tamano, fd, ticks) != 0) {
+1045 |         close(fd);
+1046 |         kill(hijo, SIGTERM);
+1047 |         waitpid(hijo, NULL, 0);
+1048 |         printf("[!] No se pudo registrar '%s'.\n", ruta);
+1049 |         return -1;
+1050 |     }
+1051 |     close(fd);
+1052 | 
+1053 |     printf("[+] Proceso [%c] (PID %d) cargado: '%s' (%zu bytes -> %d paginas, vida %d ticks)\n",
+1054 |            s->procesos[buscar_proceso(s, (int)hijo)].etiqueta, (int)hijo,
+1055 |            ruta, tamano, paginas, ticks);
+1056 |     return 0;
+1057 | }
+1058 | 
+1059 | /* Recolecta hijos reales y anota su tiempo real */
+1060 | static int reapear_hijos(Sistema *s) {
+1061 |     int estado, idx, cambios = 0;
+1062 |     pid_t pid;
+1063 | 
+1064 |     while ((pid = waitpid(-1, &estado, WNOHANG)) > 0) {
+1065 |         idx = buscar_proceso(s, (int)pid);
+1066 |         if (idx >= 0) {
+1067 |             s->procesos[idx].terminado = 1;
+1068 |             s->procesos[idx].tiempo_real = ahora_segundos() - s->procesos[idx].inicio_seg;
+1069 |             cambios = 1;
+1070 |         }
+1071 |     }
+1072 |     return cambios;
+1073 | }
+1074 | 
+1075 | /* Descuenta un tick a todos los procesos; libera los que llegan a cero */
+1076 | static void procesar_tick(Sistema *s) {
+1077 |     int i;
+1078 | 
+1079 |     tick_global++;
+1080 |     printf("\n[RELOJ] Tick #%d completado (%d segundos transcurridos)...\n",
+1081 |            tick_global, DURACION_TICK);
+1082 | 
+1083 |     for (i = 0; i < MAX_PROCESOS; i++) {
+1084 |         Proceso *p = &s->procesos[i];
+1085 |         if (!p->activo)
+1086 |             continue;
+1087 |         p->ticks_restantes--;
+1088 |         if (p->ticks_restantes <= 0) {
+1089 |             if (!p->terminado && p->pid > 0) {
+1090 |                 kill((pid_t)p->pid, SIGTERM);
+1091 |                 waitpid((pid_t)p->pid, NULL, 0);
+1092 |             }
+1093 |             liberar_slot(s, i);
+1094 |         }
+1095 |     }
+1096 | }
+1097 | 
+1098 | /* Termina hijos reales y limpia todos los marcos */
+1099 | static void terminar_todos(Sistema *s) {
+1100 |     int i;
+1101 | 
+1102 |     for (i = 0; i < MAX_PROCESOS; i++) {
+1103 |         if (s->procesos[i].activo && s->procesos[i].pid > 0) {
+1104 |             kill((pid_t)s->procesos[i].pid, SIGTERM);
+1105 |             waitpid((pid_t)s->procesos[i].pid, NULL, 0);
+1106 |         }
+1107 |     }
+1108 |     sistema_limpiar(s);
+1109 |     printf("[OK] Procesos terminados, tablas de paginas y marcos liberados.\n");
+1110 | }
+1111 | 
+1112 | /* Resuelve un nombre desde $PATH (o usa la ruta tal cual) y lo lanza */
+1113 | static void lanzar_token(Sistema *s, const char *token) {
+1114 |     const char *ruta = token;
+1115 |     char *args[2];
+1116 | 
+1117 |     if (strchr(token, '/') == NULL) {
+1118 |         if (es_builtin(token)) {
+1119 |             printf("[!] '%s' es un comando interno del shell, no tiene ejecutable en disco.\n",
+1120 |                    token);
+1121 |             return;
+1122 |         }
+1123 |         ruta = resolver_comando(&catalogo, token);
+1124 |         if (ruta == NULL) {
+1125 |             printf("[!] No encontrado en $PATH: %s\n", token);
+1126 |             return;
+1127 |         }
+1128 |     }
+1129 |     args[0] = (char *)ruta;
+1130 |     args[1] = NULL;
+1131 |     ejecutar_binario(s, 1, args, 0);
+1132 | }
+1133 | 
+1134 | void modo_fork(Sistema *s, int argc, char **argv) {
+1135 |     char linea[512];
+1136 |     char *args[MAX_ARGS];
+1137 |     fd_set rfds;
+1138 |     struct timeval tv;
+1139 |     int listo, i;
+1140 | 
+1141 |     configurar_senales();
+1142 |     inicializar_catalogo(&catalogo);
+1143 |     srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
+1144 | 
+1145 |     for (i = 2; i < argc && !terminar_simulacion; i++)
+1146 |         ejecutar_binario(s, argc, argv, i);
+1147 | 
+1148 |     printf("\n=== MODO 5: CARGA REAL DE BINARIOS (tick cada %d s) ===\n", DURACION_TICK);
+1149 |     printf("Comandos:\n");
+1150 |     printf("  ls, cat, ...     cargar por nombre (se resuelve en $PATH)\n");
+1151 |     printf("  e <ruta|nombre>  cargar y ejecutar un ELF\n");
+1152 |     printf("  bin <nombre>     mostrar todas las rutas del catalogo\n");
+1153 |     printf("  v <marco>        volcar 64 bytes de un marco\n");
+1154 |     printf("  l / mapa         mostrar el estado\n");
+1155 |     printf("  t               terminar todos los procesos\n");
+1156 |     printf("  q / salir       salir\n\n");
+1157 | 
+1158 |     imprimir_mapa_memoria(s);
+1159 |     printf("Carga en caliente activa > ");
+1160 |     fflush(stdout);
+1161 | 
+1162 |     while (!terminar_simulacion) {
+1163 |         FD_ZERO(&rfds);
+1164 |         FD_SET(STDIN_FILENO, &rfds);
+1165 |         tv.tv_sec = DURACION_TICK;
+1166 |         tv.tv_usec = 0;
+1167 | 
+1168 |         listo = select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv);
+1169 |         if (listo < 0) {
+1170 |             if (errno == EINTR)
+1171 |                 break;
+1172 |             perror("select");
+1173 |             break;
+1174 |         }
+1175 |         if (listo == 0) {
+1176 |             procesar_tick(s);
+1177 |             imprimir_mapa_memoria(s);
+1178 |             if (!terminar_simulacion) {
+1179 |                 printf("Carga en caliente activa > ");
+1180 |                 fflush(stdout);
+1181 |             }
+1182 |             continue;
+1183 |         }
+1184 | 
+1185 |         if (fgets(linea, sizeof(linea), stdin) == NULL) {
+1186 |             terminar_simulacion = 1;
+1187 |             break;
+1188 |         }
+1189 |         linea[strcspn(linea, "\r\n")] = '\0';
+1190 | 
+1191 |         if (strcmp(linea, "q") == 0 || strcmp(linea, "salir") == 0 ||
+1192 |             strcmp(linea, "exit") == 0) {
+1193 |             terminar_simulacion = 1;
+1194 |         } else if (strcmp(linea, "t") == 0) {
+1195 |             terminar_todos(s);
+1196 |             imprimir_mapa_memoria(s);
+1197 |         } else if (strcmp(linea, "l") == 0 || strcmp(linea, "mapa") == 0 || linea[0] == '\0') {
+1198 |             imprimir_mapa_memoria(s);
+1199 |         } else if (linea[0] == 'v' || linea[0] == 'V') {
+1200 |             mostrar_marco(s, atoi(linea + 1));
+1201 |         } else if (linea[0] == 'e' || linea[0] == 'E') {
+1202 |             int n = dividir_comandos(linea + 1, args, MAX_ARGS);
+1203 |             if (n < 1)
+1204 |                 printf("[!] Uso: e <ruta_o_nombre> [argumentos...]\n");
+1205 |             else {
+1206 |                 for (i = 0; i < n && !terminar_simulacion; i++)
+1207 |                     lanzar_token(s, args[i]);
+1208 |             }
+1209 |             imprimir_mapa_memoria(s);
+1210 |         } else if (strncmp(linea, "bin", 3) == 0 &&
+1211 |                    (linea[3] == ' ' || linea[3] == '\0')) {
+1212 |             int n = dividir_comandos(linea + 3, args, MAX_ARGS);
+1213 |             if (n < 1)
+1214 |                 printf("[!] Uso: bin <nombre>\n");
+1215 |             else {
+1216 |                 for (i = 0; i < n; i++)
+1217 |                     listar_coincidencias(&catalogo, args[i]);
+1218 |             }
+1219 |         } else {
+1220 |             /* Nombres de comando o rutas, varios por linea */
+1221 |             int n = dividir_comandos(linea, args, MAX_ARGS);
+1222 |             for (i = 0; i < n && !terminar_simulacion; i++)
+1223 |                 lanzar_token(s, args[i]);
+1224 |             imprimir_mapa_memoria(s);
+1225 |         }
+1226 | 
+1227 |         reapear_hijos(s);
+1228 |         if (!terminar_simulacion) {
+1229 |             printf("Carga en caliente activa > ");
+1230 |             fflush(stdout);
+1231 |         }
+1232 |     }
+1233 | 
+1234 |     terminar_todos(s);
+1235 |     printf("Saliendo del modo fork. Simulacion finalizada sin fugas de memoria.\n");
+1236 | }
+1237 | 
+1238 | void uso(const char *prog) {
+1239 |     fprintf(stderr,
+1240 |         "Uso: %s <opcion> [rutas...]\n\n"
+1241 |         "Opciones:\n"
+1242 |         "  1   Crear nuevo proceso (PID, nombre, bloques)\n"
+1243 |         "  2   Finalizar proceso (PID)\n"
+1244 |         "  3   Demostracion automatica\n"
+1245 |         "  4   Menu interactivo\n"
+1246 |         "  5   Cargar y ejecutar ELF reales (tick cada %d s)\n"
+1247 |         "\n"
+1248 |         "Ejemplo: %s 5 /bin/ls /bin/true\n"
+1249 |         "Dentro del modo 5: ls, cd, bin ls, e /bin/sleep 5, mapa, v 0, t, q\n",
+1250 |         prog, DURACION_TICK, prog);
+1251 | }
+1252 | 
+1253 | int main(int argc, char **argv) {
+1254 |     Sistema s;
+1255 | 
+1256 |     if (argc < 2) {
+1257 |         uso(argv[0]);
+1258 |         return 1;
+1259 |     }
+1260 | 
+1261 |     sistema_init(&s);
+1262 | 
+1263 |     switch (atoi(argv[1])) {
+1264 |         case 1:
+1265 |             mostrar_estado(&s);
+1266 |             modo_crear(&s);
+1267 |             mostrar_estado(&s);
+1268 |             break;
+1269 |         case 2:
+1270 |             mostrar_estado(&s);
+1271 |             modo_liberar(&s);
+1272 |             mostrar_estado(&s);
+1273 |             break;
+1274 |         case 3:
+1275 |             modo_auto(&s);
+1276 |             break;
+1277 |         case 4:
+1278 |             modo_menu(&s);
+1279 |             break;
+1280 |         case 5:
+1281 |             modo_fork(&s, argc, argv);
+1282 |             break;
+1283 |         default:
+1284 |             uso(argv[0]);
+1285 |             sistema_destruir(&s);
+1286 |             return 1;
+1287 |     }
+1288 | 
+1289 |     sistema_destruir(&s);
+1290 |     return 0;
+1291 | }
+
 ```
 
 ## 2. Funciones propias
 
+Las 47 funciones definidas en el archivo, en orden de aparicion. El numero entre parentesis es la linea de inicio en el bloque anterior.
 
-Las 30 funciones definidas en el archivo, en orden de aparicion. El numero entre parentesis es la linea de inicio en el bloque anterior.
+### `static void manejador_sigint(int sig)` (linea 107)
 
 
-### `sistema_init(Sistema *s)` (linea 60)
-
-- Proposito: Inicializa el estado completo del simulador y reserva el buffer fisico.
-- Parametros: `s`: puntero al `Sistema` a inicializar.
-- Retorno: `void`; termina el programa con `exit(1)` si `calloc` falla.
-- Papel concreto: Marca los 256 marcos como libres (`-1`), pone `offset` y `bytes` en cero, fija `num_procesos = 0` y reserva 256*4096 = 1 MiB con `calloc`.
-
-### `sistema_limpiar(Sistema *s)` (linea 76)
-
-- Proposito: Reinicia marcos y procesos conservando el buffer fisico ya reservado.
-- Parametros: `s`: puntero al `Sistema` a limpiar.
+- Proposito: Manejador de la señal SIGINT: marca la bandera global de terminación sin llamar a funciones inseguras desde el contexto de señal.
+- Parametros: `sig`: número de señal recibido; se descarta con `(void)sig`.
 - Retorno: `void`.
-- Papel concreto: Vuelve a `-1`/`0` los arreglos de marcos, offsets y bytes; hace `memset` de todo el buffer a cero y pone `num_procesos = 0`. Permite reutilizar el modo 5 sin recorrer el heap.
+- Papel concreto: Asigna `terminar_simulacion = 1` (tipo `volatile sig_atomic_t`); el bucle de `select` de `modo_fork` observa la bandera y sale con limpieza.
 
-### `sistema_destruir(Sistema *s)` (linea 89)
+### `static void configurar_senales(void)` (linea 112)
 
-- Proposito: Libera el buffer fisico al terminar el programa.
+
+- Proposito: Instala el manejador de SIGINT con `sigaction`.
+- Parametros: Sin parámetros.
+- Retorno: `void`; termina con `exit(1)` si `sigaction` falla.
+- Papel concreto: Rellena `struct sigaction` con `memset`, asigna `sa_handler = manejador_sigint`, vacía la máscara con `sigemptyset` y deja `sa_flags = 0` (sin `SA_RESTART`) para que `select` se interrumpa de inmediato.
+
+### `static int catalogo_tiene(const Catalogo *cat, const char *nombre)` (linea 127)
+
+- Proposito: Comprobar si un nombre ya fue indexado en el catalogo, conservando el primer `match` en orden de `$PATH` (la ruta que `execv` elegiria).
+- Parametros: `cat`: puntero constante al catalogo; `nombre`: nombre del ejecutable buscado.
+- Retorno: `int`: `1` si el nombre ya existe en el catalogo, `0` si no.
+- Papel concreto: recorre `cat->entradas[0..total)` con `strcmp` y lo invoca `inicializar_catalogo` antes de aceptar cada entrada de `readdir`; por eso gana la primera aparicion del nombre en `$PATH`.
+
+
+### `static int archivo_es_elf(const char *ruta)` (linea 138)
+
+- Proposito: Leer los 4 bytes magicos de un archivo para evitar indexar scripts u otros ejecutables no ELF.
+- Parametros: `ruta`: cadena con la ruta completa al archivo candidato.
+- Retorno: `int`: `1` si los cuatro bytes son `ELFMAG0..ELFMAG3`, `0` si no se puede abrir, leer o no coincide.
+- Papel concreto: abre con `open(O_RDONLY)`, lee 4 bytes con `read`, cierra con `close` y compara la magia; `inicializar_catalogo` lo usa junto a `S_ISREG` y `access(X_OK)` como filtro de entrada al catalogo.
+
+
+### `static void inicializar_catalogo(Catalogo *cat)` (linea 154)
+
+- Proposito: Construir el catalogo automatico de ejecutables ELF de los directorios de `$PATH`.
+- Parametros: `cat`: puntero al catalogo global que se rellena (se ponen a cero `total` y `directorios`).
+- Retorno: `void`; al terminar imprime `[+] Catalogo: N ejecutables ELF en M directorios de $PATH`.
+- Papel concreto: lee `getenv("PATH")` (con respaldo `/bin:/usr/bin`), copia la cadena en `copia_path[4096]` y la recorre con `strtok_r(..., ":", &saveptr)`; por cada directorio usa `opendir`/`readdir`, omite `.` y `..`, descarta duplicados con `catalogo_tiene`, exige `S_ISREG`, `access(X_OK)` y magia ELF, y guarda `nombre -> ruta` con `snprintf` hasta `MAX_CATALOGO` entradas. Cierra cada directorio con `closedir`.
+
+
+### `static const char *resolver_comando(const Catalogo *cat, const char *nombre)` (linea 209)
+
+- Proposito: Resolver un nombre suelto a la primera ruta completa del catalogo.
+- Parametros: `cat`: puntero constante al catalogo; `nombre`: nombre del comando tecleado.
+- Retorno: `const char *`: puntero a la ruta del catalogo, o `NULL` si el nombre no esta indexado.
+- Papel concreto: recorre el catalogo en orden y devuelve `cat->entradas[i].ruta` del primer `strcmp` igual; `lanzar_token` lo usa para convertir `ls` en `/usr/bin/ls` antes de llamar a `ejecutar_binario`.
+
+
+### `static void listar_coincidencias(const Catalogo *cat, const char *nombre)` (linea 220)
+
+- Proposito: Mostrar todas las rutas del catalogo asociadas a un nombre y su conteo.
+- Parametros: `cat`: puntero constante al catalogo; `nombre`: nombre consultado por el comando `bin`.
+- Retorno: `void`; imprime `[!] No encontrado en $PATH: ...` si no hay coincidencias o `  N ruta(s) encontrada(s).` si las hay.
+- Papel concreto: implementa `bin <nombre>` en `modo_fork`; como el catalogo conserva solo el primer `match`, la corrida documentada muestra una sola ruta para `bin ls`.
+
+
+### `static int es_builtin(const char *nombre)` (linea 236)
+
+- Proposito: Reconocer comandos internos del shell que no tienen ejecutable en disco.
+- Parametros: `nombre`: token tecleado por el usuario.
+- Retorno: `int`: `1` si pertenece a la lista, `0` en caso contrario.
+- Papel concreto: compara contra la tabla estatica `cd`, `alias`, `export`, `source`, `history`, `jobs`, `fg`, `bg`, `wait`, `read`, `set`, `shift`, `trap`, `umask`, `unset`, `times`, `exit`, `salir`; `lanzar_token` avisa `[!] 'cd' es un comando interno del shell, no tiene ejecutable en disco.` en vez de buscarlo en el catalogo.
+
+
+### `static void sistema_init(Sistema *s)` (linea 251)
+
+
+- Proposito: Inicializa por completo el estado del simulador y reserva la memoria física.
+- Parametros: `s`: puntero al `Sistema` que se inicializa.
+- Retorno: `void`; termina con `exit(1)` si `calloc` falla.
+- Papel concreto: Marca los 256 marcos como libres (`-1`), `offset`/`bytes` en cero, `pagina_virtual` en `-1` y `etiqueta` en `'.'`; prepara las 26 ranuras (`'A'`..`'Z'`) con `tabla_paginas = NULL`; fija `num_procesos = 0`, reserva `256 * 4096` bytes (1 MiB) con `calloc` y reinicia `tick_global` y `terminar_simulacion`.
+
+### `static void sistema_limpiar(Sistema *s)` (linea 278)
+
+
+- Proposito: Reinicia marcos y procesos conservando el buffer físico ya reservado.
+- Parametros: `s`: puntero al `Sistema` que se limpia.
+- Retorno: `void`.
+- Papel concreto: Llama a `liberar_slot` para las 26 ranuras (libera tablas de páginas), devuelve los arreglos de metadatos a su estado inicial y hace `memset` de todo el buffer a cero.
+
+### `static void sistema_destruir(Sistema *s)` (linea 294)
+
+
+- Proposito: Libera el buffer físico al finalizar el programa.
 - Parametros: `s`: puntero al `Sistema` cuyo buffer se libera.
 - Retorno: `void`.
-- Papel concreto: Llama a `free(s->memoria)` y deja el puntero en `NULL`; se invoca al salir de `main`, tambien en la opcion invalida.
+- Papel concreto: Ejecuta `free(s->memoria)` y deja el puntero en `NULL`; lo invoca `main` tanto en la salida normal como en la opción inválida.
 
-### `asignar_memoria(Sistema *s)` (linea 98)
+### `static int contar_marcos_libres(const Sistema *s)` (linea 300)
 
-- Proposito: Asigna marcos libres a los procesos simulados con first-fit.
-- Parametros: `s`: puntero al `Sistema` con marcos y cola de procesos.
-- Retorno: `void`; modifica `s->marcos` y `bloques_cargados`.
-- Papel concreto: Recorre la cola, omite los procesos reales (`ruta[0] != '\0'`) y, mientras falten bloques, toma el primer marco con `-1`, le asigna el PID e incrementa `bloques_cargados`; se detiene si la memoria se llena.
 
-### `buscar_proceso(const Sistema *s, int pid)` (linea 123)
+- Proposito: Cuenta los marcos disponibles antes de aceptar un binario.
+- Parametros: `s`: puntero constante al `Sistema`.
+- Retorno: `int`: cantidad de marcos con `marcos[i] == -1`.
+- Papel concreto: Es la base de la carga atómica: `ejecutar_binario` compara este valor con las páginas requeridas y rechaza el proceso antes de hacer `fork` si no alcanzan.
 
-- Proposito: Busca un proceso por su PID dentro de la cola.
-- Parametros: `s`: puntero const al `Sistema`; `pid`: identificador buscado.
-- Retorno: `int`: indice del proceso en `s->procesos`, o `-1` si no existe.
-- Papel concreto: Es la base de las validaciones de PID duplicado en `agregar_proceso`/`agregar_proceso_real` y de la busqueda al liberar o reapear.
+### `static int buscar_marco_libre(const Sistema *s)` (linea 315)
 
-### `mostrar_estado(const Sistema *s)` (linea 135)
 
-- Proposito: Imprime el estado de los modos simulados (1 a 4).
-- Parametros: `s`: puntero const al `Sistema`.
-- Retorno: `void`; escribe en `stdout`.
-- Papel concreto: Dibuja los 256 marcos (`.` gris si libres, `P<pid>` verde si ocupados) y una tabla con PID, nombre, bloques, cargados y estado coloreado segun este complete, parcial o en espera.
+- Proposito: Localiza el primer marco libre (política first-fit).
+- Parametros: `s`: puntero constante al `Sistema`.
+- Retorno: `int`: índice del primer marco libre, o `-1` si no hay ninguno.
+- Papel concreto: Lo usan `asignar_marco_simulado`, `cargar_pendientes` y `agregar_proceso_real` para asignar páginas sucesivas.
 
-### `agregar_proceso(Sistema *s, int pid, const char *nombre, int bloques)` (linea 184)
+### `static int insertar_entrada_pagina(Sistema *s, int idx, int pagina, int marco)` (linea 324)
 
-- Proposito: Agrega un proceso simulado a la cola.
-- Parametros: `s`: puntero al `Sistema`; `pid`: identificador; `nombre`: etiqueta legible; `bloques`: paginas solicitadas.
-- Retorno: `int`: `0` exito, `-1` cola llena, `-2` PID duplicado, `-3` bloques invalidos.
-- Papel concreto: Valida las tres condiciones, copia el nombre con terminador explicitamente nulo, deja `ruta` vacia y los campos de tiempo a cero, incrementa `num_procesos` y llama a `asignar_memoria`. Ya no rechaza bloques mayores que `TOTAL_FRAMES`.
 
-### `liberar_proceso(Sistema *s, int pid)` (linea 216)
+- Proposito: Agrega una entrada página virtual → marco físico a la tabla de páginas del proceso.
+- Parametros: `s`: sistema con los marcos; `idx`: ranura del proceso; `pagina`: número de página virtual; `marco`: marco físico asignado.
+- Retorno: `int`: `0` al insertar, `-1` si falla `malloc`.
+- Papel concreto: Recorre la lista enlazada hasta el final, reserva un `EntradaPagina` con `malloc`, registra `marcos[marco] = pid`, `pagina_virtual`, `etiqueta` del dueño e incrementa `bloques_cargados`.
 
-- Proposito: Finaliza un proceso y devuelve sus marcos al sistema.
-- Parametros: `s`: puntero al `Sistema`; `pid`: proceso a finalizar.
-- Retorno: `int`: `0` exito o `-1` si el PID no existe.
-- Papel concreto: Copia el nombre para el mensaje, libera y pone a cero (`memset`) cada marco del PID, desplaza la cola, reasigna los bloques simulados pendientes y recarga con `cargar_pendientes` los bloques que faltaban a los procesos reales.
+### `static void liberar_tabla_paginas(Sistema *s, int idx)` (linea 348)
 
-### `modo_crear(Sistema *s)` (linea 259)
 
-- Proposito: Interfaz interactiva del modo 1 para crear procesos simulados.
-- Parametros: `s`: puntero al `Sistema`.
-- Retorno: `void`; lee `stdin` y escribe `stdout`.
-- Papel concreto: Bucle `do...while`: valida capacidad, pide PID con `atoi`, nombre con `fgets`/`strcspn` y bloques, traduce el codigo de `agregar_proceso` a mensajes y repite mientras la respuesta sea `s` o `S`.
-
-### `modo_liberar(Sistema *s)` (linea 319)
-
-- Proposito: Interfaz interactiva del modo 2 para finalizar un proceso.
-- Parametros: `s`: puntero al `Sistema`.
-- Retorno: `void`; lee `stdin` y escribe `stdout`.
-- Papel concreto: Verifica que haya procesos, lee el PID con `fgets` + `atoi`, invoca `liberar_proceso` e informa si no se encontro.
-
-### `menu_mostrar_opciones(void)` (linea 340)
-
-- Proposito: Imprime las cuatro opciones del menu interactivo.
-- Parametros: Ninguno.
+- Proposito: Destruye la tabla de páginas de un proceso y devuelve todos sus marcos.
+- Parametros: `s`: sistema; `idx`: ranura cuyo mapa se libera.
 - Retorno: `void`.
-- Papel concreto: Funcion `static` auxiliar que separa la presentacion del menu de la logica de `modo_menu`.
+- Papel concreto: Para cada entrada, hace `memset` de los 4096 bytes del marco, restaura `-1`/`0`/`'.'` en los metadatos, libera el nodo con `free` y al final deja `tabla_paginas = NULL` y `bloques_cargados = 0`.
 
-### `modo_menu(Sistema *s)` (linea 348)
+### `static int asignar_marco_simulado(Sistema *s, int idx)` (linea 372)
 
-- Proposito: Menu continuo del modo 4: agregar, liberar y ver estado.
-- Parametros: `s`: puntero al `Sistema`.
-- Retorno: `void`; termina cuando se elige la opcion 4 o llega EOF.
-- Papel concreto: En cada ciclo muestra el estado y el menu, lee una opcion con `atoi` y despacha 1 (agregar con las mismas validaciones del modo 1), 2 (liberar), 3 (no hace nada porque el estado ya se mostro), 4 (salir) o mensaje de opcion invalida.
 
-### `modo_auto(Sistema *s)` (linea 431)
+- Proposito: Asigna un marco a un proceso simulado sin archivo que copiar.
+- Parametros: `s`: sistema; `idx`: ranura del proceso simulado.
+- Retorno: `int`: `0` si se asignó, `-1` si no hay marcos libres o falla la inserción.
+- Papel concreto: Toma el primer marco libre, lo pone a cero e inserta la entrada de página con número `bloques_cargados`.
 
-- Proposito: Demostracion automatica del modo 3.
-- Parametros: `s`: puntero al `Sistema`.
+### `static void asignar_memoria(Sistema *s)` (linea 383)
+
+
+- Proposito: Aplica first-fit a los procesos simulados de los modos 1–4.
+- Parametros: `s`: sistema con la cola de procesos.
+- Retorno: `void`; modifica `marcos` y `bloques_cargados`.
+- Papel concreto: Recorre las 26 ranuras, omite las que tienen `ruta[0] != '\0'` (procesos reales) y completa sus bloques llamando a `asignar_marco_simulado` hasta agotar los marcos.
+
+### `static int buscar_proceso(const Sistema *s, int pid)` (linea 398)
+
+
+- Proposito: Busca la ranura de un PID activo.
+- Parametros: `s`: puntero constante al sistema; `pid`: identificador buscado.
+- Retorno: `int`: índice de la ranura, o `-1` si no existe.
+- Papel concreto: Se usa para detectar PID duplicados, localizar el proceso al liberarlo, registrar el hijo real y anotar su tiempo al reapearlo.
+
+### `static int buscar_slot_libre(const Sistema *s)` (linea 408)
+
+
+- Proposito: Busca una ranura libre entre las 26 disponibles.
+- Parametros: `s`: puntero constante al sistema.
+- Retorno: `int`: índice de la primera ranura inactiva, o `-1` si las 26 están ocupadas.
+- Papel concreto: Predetermina el rechazo por límite de procesos tanto en `agregar_proceso` como en `ejecutar_binario`.
+
+### `static void barra_progreso(int restantes, int iniciales, char *buf, size_t tam)` (linea 421)
+
+
+- Proposito: Construye la barra visual de ticks restantes para el mapa.
+- Parametros: `restantes`: ticks que quedan; `iniciales`: vida asignada; `buf`: destino; `tam`: tamaño del destino.
+- Retorno: `void`; escribe una cadena terminada en NUL.
+- Papel concreto: Genera 20 caracteres: `'#'` en proporción a `restantes / iniciales` y `'-'` para el resto; se muestra como `[##################--]`.
+
+### `static void imprimir_mapa_memoria(const Sistema *s)` (linea 434)
+
+
+- Proposito: Dibuja el mapa 16×16 de los 256 marcos y el estado de vida de los procesos.
+- Parametros: `s`: puntero constante al sistema.
 - Retorno: `void`.
-- Papel concreto: Secuencia de seis pasos con pausas de `usleep`: crear tres procesos, agregar dos mas, liberar el editor, liberar terminal y crear juego, intentar el gigante de 15 bloques y liberar todos, imprimiendo el estado tras cada paso.
+- Papel concreto: Imprime el encabezado con `TICK #`, marcos ocupados y porcentaje, la cuadrícula con la etiqueta de cada marco y, para cada proceso activo, PID, páginas, barra de ticks, tiempo real, nombre y ruta.
 
-### `ahora_segundos(void)` (linea 495)
+### `static void mostrar_estado(const Sistema *s)` (linea 476)
 
-- Proposito: Obtiene el instante actual del reloj monotonico en segundos.
-- Parametros: Ninguno.
-- Retorno: `double`: segundos desde un punto arbitrario, o `0.0` si falla `clock_gettime`.
-- Papel concreto: Usa `clock_gettime(CLOCK_MONOTONIC, &ts)` y suma `tv_sec + tv_nsec/1e9`. Es la base de la medicion de tiempo real del modo 5 y del plazo simulado.
 
-### `duracion_aleatoria(void)` (linea 505)
+- Proposito: Muestra la vista clásica de los modos 1–4.
+- Parametros: `s`: puntero constante al sistema.
+- Retorno: `void`.
+- Papel concreto: Lista los 256 marcos en una línea con colores ANSI y una tabla `Slot | Etq | Nombre | Bloques | Cargados | Estado` con los estados EN MEMORIA, PARCIALMENTE CARGADO o EN ESPERA.
 
-- Proposito: Genera la duracion simulada de un proceso real.
-- Parametros: Ninguno.
-- Retorno: `unsigned int`: milisegundos entre 200 y 3000.
-- Papel concreto: Calcula `DURACION_MIN_MS + rand() % (DURACION_MAX_MS - DURACION_MIN_MS + 1)`; ya no duerme al hijo, solo fija el plazo `+t` que se anota al ejecutar.
+### `static void mostrar_marco(const Sistema *s, int marco)` (linea 516)
 
-### `es_ejecutable(const char *ruta)` (linea 511)
 
-- Proposito: Valida que una ruta corresponda a un archivo ejecutable.
+- Proposito: Vuelca por hexadecimal los primeros 64 bytes de un marco ocupado.
+- Parametros: `s`: puntero constante al sistema; `marco`: índice del marco.
+- Retorno: `void`.
+- Papel concreto: Valida el rango y que esté ocupado; muestra PID, etiqueta, página virtual, offset y bytes, y cuatro filas de 16 bytes con su representación ASCII mediante `putchar`.
+
+### `static int agregar_proceso(Sistema *s, int pid, const char *nombre, int bloques)` (linea 547)
+
+
+- Proposito: Registra un proceso simulado en una ranura libre.
+- Parametros: `s`: sistema; `pid`: identificador; `nombre`: etiqueta textual; `bloques`: páginas solicitadas.
+- Retorno: `int`: `0` correcto, `-1` cola llena, `-2` PID duplicado, `-3` bloques inválidos.
+- Papel concreto: Inicializa todos los campos, fija la vida en `TICK_MIN` ticks, incrementa `num_procesos` y llama a `asignar_memoria`.
+
+### `static void liberar_slot(Sistema *s, int idx)` (linea 579)
+
+
+- Proposito: Libera una ranura, sus páginas y sus marcos.
+- Parametros: `s`: sistema; `idx`: ranura a liberar.
+- Retorno: `void`.
+- Papel concreto: Llama a `liberar_tabla_paginas`, imprime el mensaje `termino: N marcos liberados`, restaura la etiqueta `'A' + idx`, pone `pid = -1`, `ticks_restantes = 0` y decrementa `num_procesos`.
+
+### `static int liberar_proceso(Sistema *s, int pid)` (linea 599)
+
+
+- Proposito: Finaliza un proceso por PID y reasigna la memoria liberada.
+- Parametros: `s`: sistema; `pid`: proceso a finalizar.
+- Retorno: `int`: `0` si se liberó, `-1` si el PID no existe.
+- Papel concreto: Llama a `liberar_slot`, vuelve a ejecutar `asignar_memoria` y recarga con `cargar_pendientes` las páginas pendientes de los procesos reales que siguen activos.
+
+### `void modo_crear(Sistema *s)` (linea 615)
+
+
+- Proposito: Modo 1: creación interactiva de procesos simulados.
+- Parametros: `s`: sistema donde se crean los procesos.
+- Retorno: `void`.
+- Papel concreto: Pide PID, nombre y bloques con `fgets`/`atoi`, valida duplicados y límites, llama a `agregar_proceso`, muestra el estado y repite mientras la respuesta sea `s`/`S`.
+
+### `void modo_liberar(Sistema *s)` (linea 673)
+
+
+- Proposito: Modo 2: finalización interactiva de un proceso simulado.
+- Parametros: `s`: sistema del que se retira el proceso.
+- Retorno: `void`.
+- Papel concreto: Verifica que haya procesos activos, pide el PID por teclado y delega en `liberar_proceso`, informando si no existe.
+
+### `static void menu_mostrar_opciones(void)` (linea 691)
+
+
+- Proposito: Imprime las cuatro opciones del menú interactivo.
+- Parametros: Sin parámetros.
+- Retorno: `void`.
+- Papel concreto: Escribe en `stdout` las opciones 1 a 4 y el prompt `Seleccione: `; lo invoca `modo_menu` en cada iteración.
+
+### `void modo_menu(Sistema *s)` (linea 699)
+
+
+- Proposito: Modo 4: menú interactivo con las operaciones clásicas.
+- Parametros: `s`: sistema sobre el que opera el menú.
+- Retorno: `void`.
+- Papel concreto: Bucle con `mostrar_estado` y `menu_mostrar_opciones`; la opción 1 crea, la 2 libera, la 3 solo vuelve a mostrar y la 4 termina; todas las lecturas usan `fgets` + `atoi`.
+
+### `void modo_auto(Sistema *s)` (linea 766)
+
+
+- Proposito: Modo 3: demostración automática del ciclo de vida de la paginación.
+- Parametros: `s`: sistema donde se ejecuta la demo.
+- Retorno: `void`.
+- Papel concreto: Crea seis procesos, libera `editor` y `terminal`, intenta un proceso `gigante` de 15 bloques, muestra el estado tras cada paso con pausas de `usleep` y libera todos al final.
+
+### `static double ahora_segundos(void)` (linea 820)
+
+
+- Proposito: Devuelve el instante actual del reloj monotónico en segundos.
+- Parametros: Sin parámetros.
+- Retorno: `double`: segundos desde un punto arbitrario, o `0.0` si `clock_gettime` falla.
+- Papel concreto: Se usa para sellar `inicio_seg` al registrar un proceso real y para calcular `tiempo_real` al reapear el hijo.
+
+### `static unsigned int duracion_aleatoria(void)` (linea 828)
+
+
+- Proposito: Elige la vida del proceso real entre `TICK_MIN` y `TICK_MAX` ticks.
+- Parametros: Sin parámetros.
+- Retorno: `unsigned int`: valor aleatorio entre 10 y 24.
+- Papel concreto: Calcula `TICK_MIN + rand() % (TICK_MAX - TICK_MIN + 1)`; ese valor se guarda en `ticks_iniciales` y `ticks_restantes`.
+
+### `static int es_ejecutable(const char *ruta)` (linea 832)
+
+
+- Proposito: Comprueba que una ruta corresponda a un archivo regular ejecutable.
 - Parametros: `ruta`: cadena con la ruta al archivo.
-- Retorno: `int`: `1` si es regular y ejecutable, `0` en caso contrario.
-- Papel concreto: Encadena `stat`, la macro `S_ISREG` y `access(ruta, X_OK)`; se usa antes de abrir, copiar o ejecutar cualquier binario.
+- Retorno: `int`: `1` si es ejecutable, `0` en caso contrario.
+- Papel concreto: Combina `stat` + `S_ISREG(st.st_mode)` + `access(ruta, X_OK)` antes de intentar abrir o ejecutar el binario.
 
-### `buscar_marco_libre(const Sistema *s)` (linea 524)
+### `static int validar_elf(const char *ruta, size_t *tamano)` (linea 843)
 
-- Proposito: Localiza el primer marco disponible.
-- Parametros: `s`: puntero const al `Sistema`.
-- Retorno: `int`: indice del primer marco `-1`, o `-1` si los 256 estan ocupados.
-- Papel concreto: Factoriza la busqueda de hueco para la carga real, equivalente al `first-fit` de `asignar_memoria` pero reutilizable por `cargar_pendientes`.
 
-### `cargar_bloque_desde_archivo(Sistema *s, int idx, int marco, int bloque)` (linea 538)
+- Proposito: Valida que el archivo sea un ELF con cabecera completa y devuelve su descriptor.
+- Parametros: `ruta`: archivo a validar; `tamano`: salida donde se escribe el tamaño en bytes.
+- Retorno: `int`: descriptor abierto en lectura, o `-1` si falla cualquier comprobación (cerrando el fd).
+- Papel concreto: Usa `open`, `fstat`, exige `st_size >= sizeof(Elf64_Ehdr)`, lee `EI_NIDENT` bytes con `read`, compara los cuatro bytes de `ELFMAG`, rebobina con `lseek` y devuelve el fd listo para `pread`.
 
-- Proposito: Copia fisicamente una pagina del binario a un marco del buffer.
-- Parametros: `s`: sistema; `idx`: indice del proceso real; `marco`: destino; `bloque`: pagina de origen.
-- Retorno: `int`: `0` si la copia termino, `-1` si fallo `open` o `pread`.
-- Papel concreto: Abre con `open(O_RDONLY)`, calcula `offset = bloque * 4096`, lee con `pread` directamente en `memoria + marco*4096`, cierra, rellena el resto del marco con `memset`, registra PID/offset/bytes, incrementa `bloques_cargados` e imprime la linea de carga.
+### `static int cargar_pagina(Sistema *s, int idx, int fd, int pagina, int marco)` (linea 884)
 
-### `cargar_pendientes(Sistema *s, int idx)` (linea 573)
 
-- Proposito: Copia al buffer todos los bloques que le faltan a un proceso real.
-- Parametros: `s`: sistema; `idx`: indice del proceso en la cola.
-- Retorno: `int`: numero de bloques copiados en esta llamada (0 si no es real o no hay huecos).
-- Papel concreto: Mientras `bloques_cargados < bloques_total`, pide un marco libre con `buscar_marco_libre` y delega en `cargar_bloque_desde_archivo`; se usa al registrar y de nuevo despues de liberar otro proceso.
+- Proposito: Copia una página del ELF al marco físico y registra su entrada en la tabla.
+- Parametros: `s`: sistema; `idx`: ranura; `fd`: descriptor validado; `pagina`: página virtual; `marco`: destino físico.
+- Retorno: `int`: `0` al copiar, `-1` si falla `pread` o la inserción.
+- Papel concreto: Hace `pread` de `PAGINA_BYTES` en el offset `pagina * PAGINA_BYTES`, rellena el resto con ceros, guarda `offset` y `bytes`, llama a `insertar_entrada_pagina` e imprime la línea `[+] marco ... <- nombre pagina ...`.
 
-### `agregar_proceso_real(Sistema *s, const char *ruta, int pid, int bloques, long duracion_ms)` (linea 592)
+### `static int cargar_pendientes(Sistema *s, int idx)` (linea 904)
 
-- Proposito: Registra un binario real y dispara su carga fisica.
-- Parametros: `s`: sistema; `ruta`: ruta del ejecutable; `pid`: PID del hijo; `bloques`: paginas; `duracion_ms`: plazo simulado.
-- Retorno: `int`: `0` exito, `-1` cola llena, `-2` PID duplicado.
-- Papel concreto: Extrae el nombre base con `strrchr`, guarda la ruta, anota `inicio_seg = ahora_segundos()` y `duracion_sim_ms`, deja `tiempo_real = 0` y `terminado = 0`, incrementa `num_procesos` y llama a `cargar_pendientes` sobre el nuevo indice.
 
-### `mostrar_estado_carga(const Sistema *s)` (linea 625)
+- Proposito: Carga las páginas que aún faltan de un proceso real.
+- Parametros: `s`: sistema; `idx`: ranura del proceso real.
+- Retorno: `int`: número de páginas cargadas, o `-1` si no se puede abrir la ruta.
+- Papel concreto: Vuelve a abrir `p->ruta` y, mientras `bloques_cargados < bloques_total`, busca un marco libre y delega en `cargar_pagina`; cierra el descriptor al terminar.
 
-- Proposito: Muestra el estado del modo 5 con tiempos y bytes reales.
-- Parametros: `s`: puntero const al `Sistema`.
+### `static int agregar_proceso_real(Sistema *s, const char *ruta, int pid, int paginas, size_t tamano, int fd, int ticks)` (linea 926)
+
+
+- Proposito: Registra en una ranura el proceso hijo real y copia todas sus páginas desde el fd ya validado.
+- Parametros: `s`: sistema; `ruta`: binario; `pid`: PID del hijo; `paginas`: páginas calculadas; `tamano`: bytes del ELF; `fd`: descriptor abierto; `ticks`: vida aleatoria.
+- Retorno: `int`: `0` al registrar, `-1` si no hay ranura libre.
+- Papel concreto: Extrae el nombre base con `strrchr`, guarda ruta, tamaño y tiempos, activa la ranura y copia las páginas con `cargar_pagina` (una por marco).
+
+### `static int dividir_comandos(char *linea, char **argv, int max)` (linea 966)
+
+
+- Proposito: Divide una línea de comando en tokens separados por espacios o tabuladores.
+- Parametros: `linea`: buffer modificable; `argv`: arreglo de salida; `max`: capacidad máxima.
+- Retorno: `int`: cantidad de tokens obtenidos.
+- Papel concreto: Escribe terminadores NUL sobre los separadores, respeta `max - 1` argumentos y termina `argv` con `NULL`; permite pasar rutas y argumentos en una sola línea.
+
+### `static int ejecutar_binario(Sistema *s, int argc, char **argv, int start)` (linea 986)
+
+
+- Proposito: Valida, reserva memoria y lanza un binario ELF real con `fork` + `execv`.
+- Parametros: `s`: sistema; `argc`/`argv`: argumentos; `start`: índice del primero usado como ruta.
+- Retorno: `int`: `0` si el proceso se lanzó y registró, `-1` ante cualquier error.
+- Papel concreto: Comprueba `es_ejecutable` y `validar_elf`, calcula páginas, verifica que existan marcos libres y ranura (carga atómica: sin marcos no hay `fork`), prepara `args`, obtiene `ticks` aleatorios, hace `fork`; el hijo ejecuta `execv` y `_exit(127)`, el padre registra con `agregar_proceso_real` e imprime `[+] Proceso [X] (PID ...) cargado`.
+
+### `static int reapear_hijos(Sistema *s)` (linea 1060)
+
+
+- Proposito: Recolecta hijos terminados sin bloquear y anota su tiempo real.
+- Parametros: `s`: sistema con los procesos reales.
+- Retorno: `int`: `1` si hubo cambios, `0` en caso contrario.
+- Papel concreto: Bucle con `waitpid(-1, &estado, WNOHANG)`; para cada PID conocido marca `terminado = 1` y calcula `tiempo_real = ahora_segundos() - inicio_seg`.
+
+### `static void procesar_tick(Sistema *s)` (linea 1076)
+
+
+- Proposito: Hace avanzar el reloj global un tick y descuenta la vida de los procesos.
+- Parametros: `s`: sistema cuyos procesos se actualizan.
 - Retorno: `void`.
-- Papel concreto: Imprime el tamano del buffer (256 x 4096 = 1.00 MiB), el mapa de 256 marcos en filas de 16, el contador de ocupados, la tabla PID/archivo/bloques/cargados/tiempo real/+simulado/estado y el detalle de hasta 24 marcos con offset y bytes.
+- Papel concreto: Incrementa `tick_global`, imprime `[RELOJ] Tick #N completado (DURACION_TICK segundos transcurridos)`, decrementa `ticks_restantes` de cada ranura activa y, al llegar a cero, envía `SIGTERM`, espera al hijo si hace falta y llama a `liberar_slot`.
 
-### `mostrar_marco(const Sistema *s, int marco)` (linea 691)
+### `static void terminar_todos(Sistema *s)` (linea 1099)
 
-- Proposito: Vuelca los primeros 64 bytes de un marco en hexadecimal y ASCII.
-- Parametros: `s`: puntero const al `Sistema`; `marco`: indice a volcar.
-- Retorno: `void`; avisa si el marco esta fuera de rango o libre.
-- Papel concreto: Apunta a `memoria + marco*4096`, imprime cuatro filas de 16 bytes con offsets `0000`, `0010`, `0020`, `0030`, la columna ASCII con `putchar` y puntos para los no imprimibles. Permite comprobar la cabecera `.ELF` de los binarios copiados.
 
-### `ejecutar_binario(Sistema *s, int argc, char **argv, int start)` (linea 722)
-
-- Proposito: Valida, lanza y registra un binario real con argumentos.
-- Parametros: `s`: sistema; `argc`/`argv`: argumentos; `start`: indice de la ruta dentro de `argv`.
-- Retorno: `int`: `0` si se lanzo y registro, `-1` si faltan argumentos, la ruta no es valida, falla `fork` o no se pudo registrar.
-- Papel concreto: Verifica con `es_ejecutable`, calcula bloques por `st_size` redondeado, copia hasta 15 argumentos a `args[]` terminados en `NULL`, elige `duracion_aleatoria`, hace `fork`; el hijo llama a `execv(ruta, args)` y `_exit(127)` si falla; el padre registra el proceso con `agregar_proceso_real` (matando al hijo si no cabe) e imprime `t simulado`.
-
-### `reapear_hijos(Sistema *s)` (linea 784)
-
-- Proposito: Recolecta los hijos reales que ya terminaron sin bloquear.
-- Parametros: `s`: puntero al `Sistema`.
-- Retorno: `int`: `1` si hubo cambios, `0` si no.
-- Papel concreto: Usa `waitpid(-1, &estado, WNOHANG)` en bucle; para cada PID registrado marca `terminado = 1` y calcula `tiempo_real = ahora_segundos() - inicio_seg`. No libera marcos: eso lo hace la descarga.
-
-### `descargar_procesos(Sistema *s)` (linea 803)
-
-- Proposito: Descarga los marcos cuando se cumple real + simulado.
-- Parametros: `s`: puntero al `Sistema`.
-- Retorno: `int`: `1` si descargo al menos un proceso, `0` si no.
-- Papel concreto: Para cada proceso terminado cuyo transcurrido supera `duracion_sim_ms`, calcula `simulado = duracion_sim_ms/1000 - tiempo_real` (nunca negativo), imprime `Descargando ... real X s + Y s (simulado)` y llama a `liberar_proceso`, que limpia y reasigna los marcos.
-
-### `terminar_todos(Sistema *s)` (linea 831)
-
-- Proposito: Termina los hijos reales y deja el sistema reutilizable.
-- Parametros: `s`: puntero al `Sistema`.
+- Proposito: Termina todos los hijos reales y limpia por completo las tablas y marcos.
+- Parametros: `s`: sistema a vaciar.
 - Retorno: `void`.
-- Papel concreto: Envia `SIGTERM` a cada PID registrado, los recolecta con `waitpid` y llama a `sistema_limpiar` (no a `sistema_init`) para conservar el buffer de 1 MiB.
+- Papel concreto: Para cada ranura activa con `pid > 0` envía `SIGTERM` y hace `waitpid`; luego invoca `sistema_limpiar` e imprime `[OK] Procesos terminados, tablas de paginas y marcos liberados.`
 
-### `dividir_comandos(char *linea, char **argv, int max)` (linea 845)
+### `static void lanzar_token(Sistema *s, const char *token)` (linea 1113)
 
-- Proposito: Divide una linea de comando en tokens separados por espacios o tabuladores.
-- Parametros: `linea`: buffer modificable; `argv`: arreglo de punteros; `max`: capacidad maxima.
-- Retorno: `int`: cantidad de argumentos obtenidos.
-- Papel concreto: Coloca `\0` en los separadores, guarda punteros a cada token en `argv`, anade el `NULL` final y se usa para `e <ruta> [args...]`.
+- Proposito: Resolver y lanzar un token tecleado en el modo 5, por nombre desde `$PATH` o por ruta directa.
+- Parametros: `s`: sistema donde se carga el proceso; `token`: nombre o ruta del ejecutable.
+- Retorno: `void`; no lanza nada si es builtin o si el nombre no se resuelve.
+- Papel concreto: si `strchr(token, '/') == NULL` comprueba `es_builtin` y `resolver_comando` (avisando `No encontrado en $PATH` si hace falta); si el token contiene `/` lo usa tal cual. Prepara `args[0] = ruta`, `args[1] = NULL` y delega en `ejecutar_binario(s, 1, args, 0)`. Es el punto por el que pasan `ls`, `cd`, `noexiste` y las rutas absolutas.
 
-### `modo_fork(Sistema *s, int argc, char **argv)` (linea 868)
+### `void modo_fork(Sistema *s, int argc, char **argv)` (linea 1134)
 
-- Proposito: Modo 5: carga real de binarios con interfaz no bloqueante.
-- Parametros: `s`: sistema; `argc` y `argv`: argumentos del programa (rutas iniciales desde `argv[2]`).
-- Retorno: `void`; sale con `q`, EOF o error de `select`.
-- Papel concreto: Siembra `srand(time(NULL) ^ getpid())`, lanza los binarios iniciales, muestra comandos `e`, `v`, `l`, `t`, `q` y entra en un bucle que llama a `reapear_hijos` y `descargar_procesos`, espera 200 ms con `select`, lee la linea y ejecuta el comando; al salir invoca `terminar_todos`.
 
-### `uso(const char *prog)` (linea 956)
-
-- Proposito: Imprime la ayuda del programa en stderr.
-- Parametros: `prog`: nombre del ejecutable (`argv[0]`).
+- Proposito: Modo 5: carga real de ELF con interfaz no bloqueante y reloj de ticks.
+- Parametros: `s`: sistema; `argc`/`argv`: binarios iniciales pasados por línea de comandos.
 - Retorno: `void`.
-- Papel concreto: Enumera las cinco opciones y muestra ejemplos, incluido `5 /bin/ls /bin/true` y `e /bin/sleep 5` con argumentos.
+- Papel concreto: Instala señales con `configurar_senales`, inicializa `srand`, carga las rutas iniciales, muestra el mapa y entra en un bucle con `select(STDIN_FILENO + 1, ..., DURACION_TICK)`: si expira llama a `procesar_tick`, si hay entrada atiende `e`, `v`, `l`/`mapa`, `t`, `q`/`salir`/`exit` o rutas directas, y al salir ejecuta `terminar_todos`.
 
-### `main(int argc, char **argv)` (linea 975)
+### `void uso(const char *prog)` (linea 1238)
 
-- Proposito: Punto de entrada: valida la opcion y coordina todos los modos.
-- Parametros: `argc` y `argv`: argumentos de la linea de comandos.
-- Retorno: `int`: `0` en salida normal, `1` si faltan argumentos o la opcion no existe.
-- Papel concreto: Sin argumentos muestra `uso` y termina; con argumentos reserva el sistema con `sistema_init`, despacha 1 a 5 (el 5 recibe `argc`/`argv` enteros), muestra `uso` en `default` y siempre libera el buffer con `sistema_destruir` antes de retornar.
+
+- Proposito: Imprime en stderr el uso y la lista de opciones del programa.
+- Parametros: `prog`: nombre del ejecutable tal como se invocó.
+- Retorno: `void`.
+- Papel concreto: Usa `fprintf(stderr, ...)` para documentar las opciones 1–5, el ejemplo con dos binarios y los comandos internos del modo 5.
+
+### `int main(int argc, char **argv)` (linea 1253)
+
+
+- Proposito: Punto de entrada: valida argumentos, inicializa el sistema y despacha el modo solicitado.
+- Parametros: `argc`: número de argumentos; `argv`: vector de argumentos (`argv[1]` es la opción).
+- Retorno: `int`: `0` al terminar correctamente, `1` si faltan argumentos o la opción no existe.
+- Papel concreto: Sin argumentos imprime `uso` y devuelve `1`; con argumentos llama a `sistema_init`, conmuta sobre `atoi(argv[1])` (1 crear, 2 liberar, 3 auto, 4 menú, 5 fork), muestra `uso` en el caso por defecto y siempre termina con `sistema_destruir`.
 
 ## 3. Funciones del sistema
 
+Las 53 funciones, macros y tipos nativos que aparecen en el codigo, en orden alfabetico. Para cada uno se indica cabecera, proposito, parametros, retorno y uso concreto.
 
-Funciones y macros nativas que aparecen en el codigo (lista extraida del archivo, sin comentarios ni cadenas).
+### `DIR`
 
+- Cabecera: `<dirent.h>`.
+- Proposito: tipo opaco que representa un flujo de directorio abierto.
+- Parametros: tipo, sin parametros propios.
+- Retorno: no aplica; `opendir` devuelve `DIR *`.
+- Uso: `DIR *dir = opendir(directorio)` en `inicializar_catalogo`, comprobado contra `NULL` y cerrado con `closedir`.
 
-### `atoi()`
 
-- Cabecera: `<stdlib.h>`
-- Proposito: Convierte una cadena a entero.
-- Parametros: Un puntero a la cadena terminada en nulo.
-- Retorno: `int`: el valor convertido, o `0` si no hay conversion valida.
-- Uso concreto: Lee PID, bloques, la opcion de `main`, el numero de marco de `v` y los tokens de `dividir_comandos`.
+### `ELFMAG`
 
-### `strncpy()`
+- Cabecera: `<elf.h>` (macros `ELFMAG0`, `ELFMAG1`, `ELFMAG2`, `ELFMAG3` y `EI_NIDENT`).
+- Proposito: constantes de la magia ELF (`7f 45 4c 46`) para identificar binarios.
+- Parametros: macros sin parametros; se comparan con `ident[0..3]` y `ident[EI_MAG0..EI_MAG3]`.
+- Retorno: no aplica.
+- Uso: `archivo_es_elf` compara los 4 bytes leidos y `validar_elf` comprueba la cabecera completa antes de `pread`.
 
-- Cabecera: `<string.h>`
-- Proposito: Copia a lo sumo n caracteres de una cadena a otro buffer.
-- Parametros: Destino, origen y numero maximo de caracteres.
-- Retorno: `char *`: el destino. No garantiza el terminador si el origen es mas largo.
-- Uso concreto: Copia `nombre`, `nombre_eliminado`, `p->ruta` y el nombre base, anadiendo siempre `\0` manualmente.
-
-### `strcspn()`
-
-- Cabecera: `<string.h>`
-- Proposito: Mide el prefijo que no contiene ningun caracter del conjunto dado.
-- Parametros: La cadena y el conjunto de caracteres a rechazar.
-- Retorno: `size_t`: indice del primer caracter del conjunto.
-- Uso concreto: Con `nombre[strcspn(nombre, "\n")] = '\0'` quita el salto de linea dejado por `fgets`.
-
-### `strrchr()`
-
-- Cabecera: `<string.h>`
-- Proposito: Busca la ultima aparicion de un caracter en una cadena.
-- Parametros: La cadena y el caracter buscado (`'/'`).
-- Retorno: `char *`: puntero a esa aparicion o `NULL` si no existe.
-- Uso concreto: En `agregar_proceso_real` extrae el nombre base de la ruta (`/bin/true` -> `true`).
-
-### `fgets()`
-
-- Cabecera: `<stdio.h>`
-- Proposito: Lee como maximo una linea de un flujo.
-- Parametros: Buffer destino, tamano del buffer y flujo `FILE *` (aqui `stdin`).
-- Retorno: `char *`: el buffer, o `NULL` en EOF/error.
-- Uso concreto: Lee todas las respuestas interactivas de los modos 1, 2, 4 y 5 sin los problemas de `scanf`.
-
-### `printf()`
-
-- Cabecera: `<stdio.h>`
-- Proposito: Escribe texto formateado en `stdout`.
-- Parametros: Cadena de formato y argumentos variables.
-- Retorno: `int`: numero de caracteres escritos, o negativo si hay error.
-- Uso concreto: Imprime estados, tablas, lineas de carga con offsets/bytes, el volcado hex y los mensajes de descarga.
-
-### `fprintf()`
-
-- Cabecera: `<stdio.h>`
-- Proposito: Escribe texto formateado en un flujo cualquiera.
-- Parametros: Flujo `FILE *`, cadena de formato y argumentos.
-- Retorno: `int`: numero de caracteres escritos, o negativo si hay error.
-- Uso concreto: `uso()` escribe la ayuda en `stderr` con `fprintf(stderr, ...)`.
-
-### `putchar()`
-
-- Cabecera: `<stdio.h>`
-- Proposito: Escribe un caracter en `stdout`.
-- Parametros: El caracter a escribir (un `int` convertible a `unsigned char`).
-- Retorno: `int`: el caracter escrito o `EOF` si hay error.
-- Uso concreto: En `mostrar_marco` dibuja la columna ASCII del volcado, sustituyendo los no imprimibles por `.`.
-
-### `fflush()`
-
-- Cabecera: `<stdio.h>`
-- Proposito: Fuerza la escritura de los datos pendientes de un flujo.
-- Parametros: El flujo `FILE *` (aqui `stdout`).
-- Retorno: `int`: `0` si tuvo exito o `EOF` si hay error.
-- Uso concreto: Se llama tras imprimir `fork> ` para que el prompt aparezca antes del `select`.
-
-### `perror()`
-
-- Cabecera: `<stdio.h>`
-- Proposito: Imprime en `stderr` un mensaje seguido de la descripcion de `errno`.
-- Parametros: Cadena de contexto que identifica la operacion fallida.
-- Retorno: `void`.
-- Uso concreto: Informa de fallos de `calloc`, `open`, `pread`, `stat`, `fork`, `execv` y `select`.
-
-### `usleep()`
-
-- Cabecera: `<unistd.h>`
-- Proposito: Suspende la ejecucion durante microsegundos.
-- Parametros: Microsegundos a dormir (800000 o 1200000).
-- Retorno: `int`: `0` si tuvo exito o `-1` si fallo.
-- Uso concreto: Solo se usa en `modo_auto` para pausar entre pasos de la demostracion.
-
-### `rand()`
-
-- Cabecera: `<stdlib.h>`
-- Proposito: Devuelve un numero pseudoaleatorio entero.
-- Parametros: Ninguno.
-- Retorno: `int`: valor entre `0` y `RAND_MAX`.
-- Uso concreto: Con el modulo del rango produce la duracion simulada de 200 a 3000 ms.
-
-### `srand()`
-
-- Cabecera: `<stdlib.h>`
-- Proposito: Inicializa la semilla del generador pseudoaleatorio.
-- Parametros: Un `unsigned int` con la semilla.
-- Retorno: `void`.
-- Uso concreto: `modo_fork` la siembra con `time(NULL) ^ getpid()` para variar las duraciones entre ejecuciones.
-
-### `time()`
-
-- Cabecera: `<time.h>`
-- Proposito: Devuelve el tiempo actual de calendario en segundos.
-- Parametros: Puntero a `time_t` donde guardar el valor, o `NULL`.
-- Retorno: `time_t`: segundos desde la epoca.
-- Uso concreto: Aporta la mitad de la semilla aleatoria del modo 5; el tiempo de medicion usa `clock_gettime`, no `time`.
-
-### `getpid()`
-
-- Cabecera: `<unistd.h>`
-- Proposito: Devuelve el PID del proceso llamante.
-- Parametros: Ninguno.
-- Retorno: `pid_t`: identificador del proceso actual.
-- Uso concreto: Completa la semilla de `srand` para que cada ejecucion tenga duraciones distintas.
-
-### `fork()`
-
-- Cabecera: `<unistd.h>`
-- Proposito: Crea un proceso hijo copiando el actual.
-- Parametros: Ninguno.
-- Retorno: `pid_t`: `0` en el hijo, PID del hijo en el padre, `-1` si falla.
-- Uso concreto: En `ejecutar_binario` separa al hijo real (que ejecuta `execv`) del padre que registra y supervisa el proceso.
-
-### `exit()`
-
-- Cabecera: `<stdlib.h>`
-- Proposito: Termina el proceso y vacia los buffers de `stdio`.
-- Parametros: Codigo de salida (`1` en este programa).
-- Retorno: No retorna.
-- Uso concreto: Se usa cuando `calloc` no puede reservar el buffer fisico en `sistema_init`.
-
-### `_exit()`
-
-- Cabecera: `<unistd.h>`
-- Proposito: Termina el proceso inmediatamente sin limpieza de `stdio`.
-- Parametros: Codigo de salida (`127`).
-- Retorno: No retorna.
-- Uso concreto: Lo usa el hijo si `execv` falla, evitando duplicar los buffers heredados del padre.
-
-### `calloc()`
-
-- Cabecera: `<stdlib.h>`
-- Proposito: Reserva y pone a cero un bloque de memoria.
-- Parametros: Numero de elementos y tamano de cada elemento (`TOTAL_FRAMES`, `PAGINA_BYTES`).
-- Retorno: `void *`: puntero al bloque, o `NULL` si falla.
-- Uso concreto: Reserva en `sistema_init` los 256*4096 bytes (1 MiB) que simulan la memoria fisica.
-
-### `free()`
-
-- Cabecera: `<stdlib.h>`
-- Proposito: Devuelve al heap un bloque reservado dinamicamente.
-- Parametros: Puntero devuelto por `calloc`.
-- Retorno: `void`.
-- Uso concreto: `sistema_destruir` libera `s->memoria` al terminar `main` y lo deja en `NULL`.
-
-### `memset()`
-
-- Cabecera: `<string.h>`
-- Proposito: Rellena un area de memoria con un byte concreto.
-- Parametros: Destino, byte de relleno y cantidad de bytes.
-- Retorno: `void *`: el destino.
-- Uso concreto: Limpia el buffer entero en `sistema_limpiar`, un marco en `liberar_proceso` y el resto del marco tras `pread` en `cargar_bloque_desde_archivo`.
-
-### `open()`
-
-- Cabecera: `<fcntl.h>`
-- Proposito: Abre un archivo y devuelve un descriptor.
-- Parametros: Ruta y banderas (`O_RDONLY`).
-- Retorno: `int`: descriptor, o `-1` si falla.
-- Uso concreto: `cargar_bloque_desde_archivo` abre el binario en solo lectura antes de copiar cada bloque.
-
-### `pread()`
-
-- Cabecera: `<unistd.h>`
-- Proposito: Lee desde un descriptor en un offset absoluto sin mover el cursor.
-- Parametros: Descriptor, buffer destino, cantidad de bytes y `off_t` de origen.
-- Retorno: `ssize_t`: bytes leidos, `0` en fin de archivo, `-1` si hay error.
-- Uso concreto: Copia exactamente 4096 bytes de cada bloque del archivo a `memoria + marco*4096`; es la carga fisica real del modo 5.
-
-### `close()`
-
-- Cabecera: `<unistd.h>`
-- Proposito: Cierra un descriptor de archivo.
-- Parametros: Descriptor devuelto por `open`.
-- Retorno: `int`: `0` si tuvo exito o `-1` si fallo.
-- Uso concreto: Se invoca nada mas terminar cada `pread`, de modo que no queden descriptores abiertos.
-
-### `clock_gettime()`
-
-- Cabecera: `<time.h>`
-- Proposito: Lee un reloj del sistema con resolucion de nanosegundos.
-- Parametros: Identificador del reloj (`CLOCK_MONOTONIC`) y puntero a `struct timespec`.
-- Retorno: `int`: `0` si tuvo exito o `-1` si fallo.
-- Uso concreto: `ahora_segundos` lo usa para medir el instante de inicio, la duracion real hasta `waitpid` y el plazo total del proceso.
-
-### `stat()`
-
-- Cabecera: `<sys/stat.h>`
-- Proposito: Obtiene metadatos de un archivo.
-- Parametros: Ruta y puntero a `struct stat`.
-- Retorno: `int`: `0` si tuvo exito o `-1` si fallo.
-- Uso concreto: `es_ejecutable` comprueba el tipo y `ejecutar_binario` usa `st_size` para calcular los bloques.
-
-### `S_ISREG()`
-
-- Cabecera: `<sys/stat.h>`
-- Proposito: Macro que comprueba si el modo de un `stat` corresponde a archivo regular.
-- Parametros: El campo `st_mode` de `struct stat`.
-- Retorno: `int`: distinto de cero si es archivo regular.
-- Uso concreto: Evita aceptar directorios, dispositivos o enlaces como binarios en `es_ejecutable`.
-
-### `access()`
-
-- Cabecera: `<unistd.h>`
-- Proposito: Comprueba permisos de acceso a una ruta.
-- Parametros: Ruta y modo de acceso (`X_OK`).
-- Retorno: `int`: `0` si el permiso se concede o `-1` si no.
-- Uso concreto: Confirma que el usuario pueda ejecutar el binario antes de abrirlo y lanzarlo.
-
-### `kill()`
-
-- Cabecera: `<signal.h>`
-- Proposito: Envia una señal a un proceso.
-- Parametros: PID destino y señal (`SIGTERM`).
-- Retorno: `int`: `0` si tuvo exito o `-1` si fallo.
-- Uso concreto: Termina al hijo si no se pudo registrar y a todos los hijos vivos en `terminar_todos`.
-
-### `waitpid()`
-
-- Cabecera: `<sys/wait.h>`
-- Proposito: Recolecta el estado de un hijo terminado.
-- Parametros: PID (`-1` cualquiera), puntero al estado y opciones (`WNOHANG` o `0`).
-- Retorno: `pid_t`: PID recolectado, `0` con `WNOHANG` si ninguno termino, `-1` si hay error.
-- Uso concreto: `reapear_hijos` sondea sin bloquear y anota el tiempo real; `terminar_todos` espera de forma bloqueante.
-
-### `select()`
-
-- Cabecera: `<sys/select.h>`
-- Proposito: Espera a que descriptores esten listos, con tiempo limite.
-- Parametros: Maximo descriptor + 1, conjuntos de lectura/escritura/error y `struct timeval`.
-- Retorno: `int`: descriptores listos, `0` si expiro el plazo, `-1` si hay error.
-- Uso concreto: Con 200 ms permite atender comandos y, entre tanto, recolectar y descargar procesos.
-
-### `FD_ZERO()`
-
-- Cabecera: `<sys/select.h>`
-- Proposito: Macro que inicializa un conjunto de descriptores vacio.
-- Parametros: Un `fd_set *`.
-- Retorno: `void` (macro).
-- Uso concreto: Prepara `rfds` en cada iteracion del bucle de `modo_fork`.
 
 ### `FD_SET()`
 
-- Cabecera: `<sys/select.h>`
-- Proposito: Macro que anade un descriptor al conjunto.
-- Parametros: Descriptor (`STDIN_FILENO`) y `fd_set *`.
-- Retorno: `void` (macro).
-- Uso concreto: Anade la entrada estandar para que `select` avise cuando el usuario escriba un comando.
+
+- Cabecera: `<sys/select.h>`.
+- Proposito: Añade un descriptor al conjunto de descriptores que `select` vigila.
+- Parametros: `fd`: descriptor; `&rfds`: puntero al `fd_set`.
+- Retorno: Macro: no devuelve valor.
+- Uso: En `modo_fork`, `FD_SET(STDIN_FILENO, &rfds)` incluye la entrada estándar antes de cada `select`.
+
+### `FD_ZERO()`
+
+
+- Cabecera: `<sys/select.h>`.
+- Proposito: Inicializa a vacío un conjunto de descriptores.
+- Parametros: `&rfds`: puntero al `fd_set` a vaciar.
+- Retorno: Macro: no devuelve valor.
+- Uso: Se llama al inicio de cada iteración del bucle de `modo_fork`, antes de `FD_SET`.
+
+### `S_ISREG()`
+
+
+- Cabecera: `<sys/stat.h>`.
+- Proposito: Comprueba si el modo de un archivo corresponde a un archivo regular.
+- Parametros: `st.st_mode`: modo devuelto por `stat`.
+- Retorno: Macro: distinto de cero si es regular, cero si no.
+- Uso: En `es_ejecutable` descarta directorios y otros tipos antes de aceptar una ruta.
+
+### `_exit()`
+
+
+- Cabecera: `<unistd.h>`.
+- Proposito: Termina inmediatamente el proceso hijo sin vaciar buffers de stdio.
+- Parametros: `127`: código de salida usado cuando `execv` falla.
+- Retorno: `void` (no retorna).
+- Uso: En la rama hija de `ejecutar_binario`, tras `perror("execv")`.
+
+### `access()`
+
+
+- Cabecera: `<unistd.h>`.
+- Proposito: Comprueba permisos de acceso a una ruta.
+- Parametros: `ruta`, `X_OK`: permiso de ejecución.
+- Retorno: `int`: `0` si permitido, `-1` si no.
+- Uso: Segunda comprobación de `es_ejecutable`, después de `stat` y `S_ISREG`.
+
+### `atoi()`
+
+
+- Cabecera: `<stdlib.h>`.
+- Proposito: Convierte una cadena decimal a entero.
+- Parametros: Cadena de entrada (`linea`, `argv[1]`, argumentos).
+- Retorno: `int`: valor convertido, `0` si no hay dígitos.
+- Uso: Parsea PID, bloques, opciones de menú, números de marco y la opción de `main`.
+
+### `calloc()`
+
+
+- Cabecera: `<stdlib.h>`.
+- Proposito: Reserva memoria inicializada a cero.
+- Parametros: `TOTAL_FRAMES` elementos de `PAGINA_BYTES` bytes.
+- Retorno: `void *`: puntero al bloque, o `NULL` si falla.
+- Uso: En `sistema_init` reserva el buffer físico de 1 MiB (256 × 4096 bytes).
+
+### `clock_gettime()`
+
+
+- Cabecera: `<time.h>`.
+- Proposito: Obtiene la hora de un reloj con resolución de nanosegundos.
+- Parametros: `CLOCK_MONOTONIC`, `&ts` (`struct timespec`).
+- Retorno: `int`: `0` si tiene éxito, `-1` si falla.
+- Uso: En `ahora_segundos` para sellar el inicio y el fin reales de cada proceso hijo.
+
+### `close()`
+
+
+- Cabecera: `<unistd.h>`.
+- Proposito: Cierra un descriptor de archivo.
+- Parametros: `fd`: descriptor a cerrar.
+- Retorno: `int`: `0` si tiene éxito, `-1` si falla.
+- Uso: Se usa en cada ruta de error de `validar_elf`, al terminar `cargar_pendientes`, en el hijo antes de `execv` y en `ejecutar_binario` tras la carga.
+
+### `closedir`
+
+- Cabecera: `<dirent.h>`.
+- Proposito: cerrar un flujo de directorio y liberar su descriptor.
+- Parametros: `dir`.
+- Retorno: `0` o `-1`.
+- Uso: al terminar el recorrido de cada directorio dentro de `inicializar_catalogo`.
+
+
+### `dirent`
+
+- Cabecera: `<dirent.h>`.
+- Proposito: `struct dirent`, entrada de directorio con el campo `d_name` usado como nombre del ejecutable.
+- Parametros: tipo, sin parametros propios.
+- Retorno: no aplica; `readdir` devuelve `struct dirent *`.
+- Uso: `struct dirent *entrada` en `inicializar_catalogo`; cada `entrada->d_name` se filtra y se guarda en el catalogo.
+
 
 ### `execv()`
 
-- Cabecera: `<unistd.h>`
-- Proposito: Sustituye el proceso actual por el ejecutable indicado.
-- Parametros: Ruta del binario y arreglo de argumentos terminado en `NULL`.
-- Retorno: `int`: solo retorna `-1` si falla; en exito no regresa.
-- Uso concreto: El hijo ejecuta de verdad el binario solicitado con sus argumentos (`e /bin/sleep 5`).
+
+- Cabecera: `<unistd.h>`.
+- Proposito: Sustituye la imagen del proceso actual por el binario indicado.
+- Parametros: `ruta`: binario; `args`: vector de argumentos terminado en `NULL`.
+- Retorno: `int`: solo retorna `-1` si falla (en éxito no vuelve).
+- Uso: El hijo de `ejecutar_binario` ejecuta de verdad el ELF solicitado; es la ejecución real conservada respecto de la referencia.
+
+### `exit()`
+
+
+- Cabecera: `<stdlib.h>`.
+- Proposito: Termina el proceso con vaciado de buffers.
+- Parametros: `1`: código de error.
+- Retorno: `void` (no retorna).
+- Uso: En `configurar_senales` y `sistema_init` si `sigaction` o `calloc` fallan.
+
+### `fflush()`
+
+
+- Cabecera: `<stdio.h>`.
+- Proposito: Fuerza la escritura del buffer de salida.
+- Parametros: `stdout`.
+- Retorno: `int`: `0` si tiene éxito, `EOF` si falla.
+- Uso: Tras imprimir el prompt `Carga en caliente activa > ` en `modo_fork`, para que aparezca antes del `select`.
+
+### `fgets()`
+
+
+- Cabecera: `<stdio.h>`.
+- Proposito: Lee una línea de texto de un flujo con límite de tamaño.
+- Parametros: `linea`/`nombre`, `sizeof(...)`, `stdin`.
+- Retorno: `char *`: el buffer, o `NULL` en EOF/error.
+- Uso: Lecturas interactivas de `modo_crear`, `modo_liberar`, `modo_menu` y del bucle de comandos de `modo_fork`; el `NULL` provoca salida limpia.
+
+### `fork()`
+
+
+- Cabecera: `<unistd.h>`.
+- Proposito: Crea un proceso hijo clonando al padre.
+- Parametros: Sin parámetros.
+- Retorno: `pid_t`: `0` en el hijo, PID positivo en el padre, `-1` si falla.
+- Uso: En `ejecutar_binario`, después de comprobar que hay marcos y ranura suficientes; el hijo llama a `execv`.
+
+### `fprintf()`
+
+
+- Cabecera: `<stdio.h>`.
+- Proposito: Escribe formateado en un flujo arbitrario.
+- Parametros: `stderr`, cadena de formato y argumentos.
+- Retorno: `int`: número de caracteres escritos, o negativo si falla.
+- Uso: Implementa `uso`, que envía la ayuda a la salida de error.
+
+### `free()`
+
+
+- Cabecera: `<stdlib.h>`.
+- Proposito: Libera memoria dinámica.
+- Parametros: `s->memoria`, nodos `EntradaPagina`.
+- Retorno: `void`.
+- Uso: En `sistema_destruir` (buffer físico) y en `liberar_tabla_paginas` (cada entrada de la tabla).
+
+### `fstat()`
+
+
+- Cabecera: `<sys/stat.h>`.
+- Proposito: Obtiene información del archivo asociado a un descriptor.
+- Parametros: `fd`, `&st`.
+- Retorno: `int`: `0` si tiene éxito, `-1` si falla.
+- Uso: En `validar_elf` para exigir un tamaño mínimo de `Elf64_Ehdr` y copiar `st.st_size` a `*tamano`.
+
+### `getenv`
+
+- Cabecera: `<stdlib.h>`.
+- Proposito: leer el valor de una variable de entorno.
+- Parametros: `"PATH"`.
+- Retorno: `char *` o `NULL` si no existe.
+- Uso: en `inicializar_catalogo`; si es `NULL` o vacia se usa `/bin:/usr/bin` como respaldo.
+
+
+### `getpid()`
+
+
+- Cabecera: `<unistd.h>`.
+- Proposito: Devuelve el PID del proceso llamante.
+- Parametros: Sin parámetros.
+- Retorno: `pid_t`: PID del proceso.
+- Uso: En `modo_fork` para sembrar `srand` junto con `time(NULL)`.
+
+### `kill()`
+
+
+- Cabecera: `<signal.h>`.
+- Proposito: Envía una señal a un proceso.
+- Parametros: `pid`, `SIGTERM` (también desde el manejador de señales).
+- Retorno: `int`: `0` si tiene éxito, `-1` si falla.
+- Uso: En `procesar_tick` al agotarse la vida, en `terminar_todos` al salir y en `ejecutar_binario` si no se pudo registrar el hijo.
+
+### `lseek()`
+
+
+- Cabecera: `<unistd.h>`.
+- Proposito: Reposiciona el puntero de lectura/escritura de un descriptor.
+- Parametros: `fd`, `0`, `SEEK_SET`.
+- Retorno: `off_t`: nueva posición, o `-1` si falla.
+- Uso: En `validar_elf` para volver al inicio después de leer los 16 bytes de identificación ELF.
+
+### `malloc()`
+
+
+- Cabecera: `<stdlib.h>`.
+- Proposito: Reserva memoria dinámica sin inicializar.
+- Parametros: `sizeof(EntradaPagina)`.
+- Retorno: `void *`: puntero al nodo, o `NULL` si falla.
+- Uso: En `insertar_entrada_pagina`; un fallo devuelve `-1` para no marcar el marco como ocupado.
+
+### `memset()`
+
+
+- Cabecera: `<string.h>`.
+- Proposito: Rellena un bloque de memoria con un byte dado.
+- Parametros: Destino, valor `0`, longitud.
+- Retorno: `void *`: el destino.
+- Uso: Limpia `struct sigaction`, los marcos al asignarlos, el buffer completo en `sistema_limpiar` y el colchón de cada página en `cargar_pagina`/`liberar_tabla_paginas`.
+
+### `open()`
+
+
+- Cabecera: `<fcntl.h>`.
+- Proposito: Abre un archivo y devuelve un descriptor.
+- Parametros: `ruta`, `O_RDONLY`.
+- Retorno: `int`: descriptor, o `-1` si falla.
+- Uso: En `validar_elf` y en `cargar_pendientes` para volver a leer las páginas pendientes.
+
+### `opendir`
+
+- Cabecera: `<dirent.h>`.
+- Proposito: abrir un directorio para recorrerlo.
+- Parametros: `directorio`, obtenido de `strtok_r` sobre `$PATH`.
+- Retorno: `DIR *` o `NULL` si no se puede abrir.
+- Uso: en `inicializar_catalogo`; un directorio que no abre se omite y no cuenta en `cat->directorios`.
+
+
+### `perror()`
+
+
+- Cabecera: `<stdio.h>`.
+- Proposito: Imprime un mensaje de error en stderr con el `errno` actual.
+- Parametros: Etiqueta textual (`sigaction`, `calloc`, `open`, `pread`, `fork`, ...).
+- Retorno: `void`.
+- Uso: Informa de fallos de llamadas del sistema en todo el programa.
+
+### `pread()`
+
+
+- Cabecera: `<unistd.h>`.
+- Proposito: Lee bytes de un descriptor en un offset explícito sin mover el puntero.
+- Parametros: `fd`, `destino`, `PAGINA_BYTES`, `(off_t)pagina * PAGINA_BYTES`.
+- Retorno: `ssize_t`: bytes leídos, `0` al final, `-1` si falla.
+- Uso: En `cargar_pagina`, copia cada página del ELF directamente en el marco físico.
+
+### `printf()`
+
+
+- Cabecera: `<stdio.h>`.
+- Proposito: Escribe salida formateada en `stdout`.
+- Parametros: Cadena de formato y argumentos.
+- Retorno: `int`: caracteres escritos.
+- Uso: Usada 99 veces: menús, estados, mapa, barras de ticks, volcados y mensajes `[+]`, `[-]`, `[RELOJ]` y `[OK]`.
+
+### `putchar()`
+
+
+- Cabecera: `<stdio.h>`.
+- Proposito: Escribe un carácter en `stdout`.
+- Parametros: Carácter ASCII legible o `'.'`.
+- Retorno: `int`: carácter escrito o `EOF`.
+- Uso: En `mostrar_marco` para la columna ASCII del volcado hexadecimal.
+
+### `rand()`
+
+
+- Cabecera: `<stdlib.h>`.
+- Proposito: Genera un entero pseudoaleatorio.
+- Parametros: Sin parámetros.
+- Retorno: `int`: valor entre `0` y `RAND_MAX`.
+- Uso: En `duracion_aleatoria` para elegir entre 10 y 24 ticks de vida.
+
+### `read()`
+
+
+- Cabecera: `<unistd.h>`.
+- Proposito: Lee bytes de un descriptor en la posición actual.
+- Parametros: `fd`, `ident`, `EI_NIDENT`.
+- Retorno: `ssize_t`: bytes leídos, `-1` si falla.
+- Uso: En `validar_elf` para obtener los 16 bytes iniciales y comprobar la magia `ELFMAG`, y en `archivo_es_elf` para leer los 4 bytes del catalogo.
+
+### `readdir`
+
+- Cabecera: `<dirent.h>`.
+- Proposito: Leer sucesivamente las entradas de un directorio abierto.
+- Parametros: `dir`, puntero `DIR *` devuelto por `opendir`.
+- Retorno: `struct dirent *` con cada entrada, o `NULL` al terminar o si hay error.
+- Uso: en el bucle `while ((entrada = readdir(dir)) != NULL ...)` de `inicializar_catalogo`, donde `entrada->d_name` se filtra y se indexa.
+
+### `select()`
+
+
+- Cabecera: `<sys/select.h>`.
+- Proposito: Espera eventos en descriptores con un tiempo de espera.
+- Parametros: `STDIN_FILENO + 1`, `&rfds`, `NULL`, `NULL`, `&tv` (`DURACION_TICK` s).
+- Retorno: `int`: descriptores listos, `0` por timeout, `-1` si falla.
+- Uso: Es el corazón no bloqueante de `modo_fork`: el timeout dispara `procesar_tick` y la entrada dispara un comando.
+
+### `sigaction()`
+
+
+- Cabecera: `<signal.h>`.
+- Proposito: Instala una acción para una señal.
+- Parametros: `SIGINT`, `&sa`, `NULL`.
+- Retorno: `int`: `0` si tiene éxito, `-1` si falla.
+- Uso: En `configurar_senales` para instalar `manejador_sigint` sin `SA_RESTART`.
+
+### `sigemptyset()`
+
+
+- Cabecera: `<signal.h>`.
+- Proposito: Inicializa una máscara de señales vacía.
+- Parametros: `&sa.sa_mask`.
+- Retorno: `int`: `0` si tiene éxito, `-1` si falla.
+- Uso: En `configurar_senales`, antes de `sigaction`.
 
 ### `sizeof()`
 
-- Cabecera: `operador del lenguaje C`
-- Proposito: Devuelve el tamano en bytes de un tipo u objeto.
-- Parametros: Un tipo o una expresion; no se evalúa la expresion.
-- Retorno: `size_t`: tamano en bytes.
-- Uso concreto: Fija los tamanos de los buffers de lectura (`linea`, `nombre`) y el número de elementos en las reservas.
+
+- Cabecera: operador del lenguaje C (sin cabecera).
+- Proposito: Devuelve el tamaño en bytes de un tipo u objeto.
+- Parametros: Tipo o expresión (`EntradaPagina`, `sa`, `linea`, `PAGINA_BYTES`, ...).
+- Retorno: `size_t`: tamaño en bytes.
+- Uso: Delimita reservas (`malloc`, `calloc`), `memset` y límites de `fgets`/`buf` en todo el archivo.
+
+### `snprintf`
+
+- Cabecera: `<stdio.h>`.
+- Proposito: formatear una cadena con un limite de longitud.
+- Parametros: buffer destino, tamano, formato y argumentos.
+- Retorno: `int` con la longitud que se habria escrito.
+- Uso: en `inicializar_catalogo` para construir `ruta = directorio + "/" + d_name` y copiar nombre/ruta sin desbordar `MAX_NOMBRE_CMD`/`MAX_RUTA_CMD`.
+
+
+### `srand()`
+
+
+- Cabecera: `<stdlib.h>`.
+- Proposito: Siembra el generador pseudoaleatorio.
+- Parametros: `time(NULL) ^ getpid()`.
+- Retorno: `void`.
+- Uso: En `modo_fork` para que cada ejecución tenga vidas de tick distintas.
+
+### `stat()`
+
+
+- Cabecera: `<sys/stat.h>`.
+- Proposito: Obtiene información de un archivo por su ruta.
+- Parametros: `ruta`, `&st`.
+- Retorno: `int`: `0` si tiene éxito, `-1` si falla.
+- Uso: En `es_ejecutable` para verificar que la ruta exista y sea regular.
+
+### `strchr`
+
+- Cabecera: `<string.h>`.
+- Proposito: buscar la primera aparicion de un caracter en una cadena.
+- Parametros: `token`, `'/'`.
+- Retorno: `char *` o `NULL`.
+- Uso: en `lanzar_token` decide si el token es una ruta directa o un nombre que debe resolverse en el catalogo.
+
+
+### `strcmp()`
+
+
+- Cabecera: `<string.h>`.
+- Proposito: Compara dos cadenas terminadas en NUL.
+- Parametros: Línea leída y literales (`q`, `salir`, `exit`, `t`, `l`, `mapa`).
+- Retorno: `int`: `0` si son iguales.
+- Uso: Clasifica los comandos exactos del bucle de `modo_fork`.
+
+### `strcspn()`
+
+
+- Cabecera: `<string.h>`.
+- Proposito: Devuelve la longitud del prefijo sin ninguno de los caracteres dados.
+- Parametros: `linea`, `"\n"` o `"\r\n"`.
+- Retorno: `size_t`: longitud del prefijo.
+- Uso: Elimina el salto de línea de `fgets` en los modos interactivos y en el bucle de comandos.
+
+### `strncmp`
+
+- Cabecera: `<string.h>`.
+- Proposito: comparar los primeros `n` caracteres de dos cadenas.
+- Parametros: `linea`, `"bin"`, `3`.
+- Retorno: `0` si los prefijos coinciden.
+- Uso: en `modo_fork` reconoce el comando `bin <nombre>` sin confundirlo con otros tokens.
+
+### `strncpy()`
+
+
+- Cabecera: `<string.h>`.
+- Proposito: Copia como máximo `n` bytes de una cadena a otra.
+- Parametros: `p->nombre`/`p->ruta`, origen, `MAX_NOMBRE - 1`/`MAX_RUTA - 1`.
+- Retorno: `char *`: el destino.
+- Uso: Copia nombres y rutas con límite, forzando después el NUL final.
+
+### `strrchr()`
+
+
+- Cabecera: `<string.h>`.
+- Proposito: Busca la última aparición de un carácter en una cadena.
+- Parametros: `ruta`, `'/'`.
+- Retorno: `char *`: puntero a la última barra, o `NULL`.
+- Uso: En `agregar_proceso_real` para mostrar solo el nombre base del binario en la tabla.
+
+### `strtok_r`
+
+- Cabecera: `<string.h>` (extension POSIX).
+- Proposito: dividir una cadena en tokens de forma reentrante.
+- Parametros: `copia_path`, `":"`, `&saveptr`.
+- Retorno: `char *` al siguiente token o `NULL` cuando se acaba `$PATH`.
+- Uso: recorre los directorios de `$PATH` en orden dentro de `inicializar_catalogo`.
+
+
+### `time()`
+
+
+- Cabecera: `<time.h>`.
+- Proposito: Devuelve el tiempo actual en segundos desde el epoch.
+- Parametros: `NULL`.
+- Retorno: `time_t`: segundos actuales.
+- Uso: En `modo_fork` como parte de la semilla de `srand`.
+
+### `usleep()`
+
+
+- Cabecera: `<unistd.h>`.
+- Proposito: Suspende la ejecución durante microsegundos.
+- Parametros: `800000`, `1200000` microsegundos.
+- Retorno: `int`: `0` si tiene éxito, `-1` si falla.
+- Uso: Pausas entre pasos de la demostración automática `modo_auto`.
+
+### `waitpid()`
+
+
+- Cabecera: `<sys/wait.h>`.
+- Proposito: Espera el cambio de estado de un hijo.
+- Parametros: `pid` o `-1`, `&estado`/`NULL`, opciones `0` o `WNOHANG`.
+- Retorno: `pid_t`: PID del hijo atendido, `0` sin cambios con `WNOHANG`, `-1` si falla.
+- Uso: En `reapear_hijos` (no bloqueante), al agotarse el tick en `procesar_tick`, en `terminar_todos` y si falla el registro del hijo.

@@ -1,1659 +1,1256 @@
-# Reporte de Programa 3 - Simulador de administración de memoria y paginación
+# Reporte de Programa 3 — Simulador de administración de memoria y paginación
 
 ## 1. Portada
 
-- Materia: Sistemas Operativos II
-- Actividad: Programa 3 (administración de memoria)
-- Alumno: Dante Castelán Carpinteyro
-- Fecha: 26 de noviembre de 2026
-- Lenguaje: C (gcc, Linux)
+- **Fuente documentada:** `programs/program-3.c` — **1291 líneas** (compilado sin advertencias con `gcc -O2 -Wall -Wextra` y ejecutado para este reporte).
+- **Tema:** administración de memoria y paginación con marcos reales, procesos simulados y carga de binarios ELF.
+- **Modos:** 1 (crear), 2 (liberar), 3 (demo automática), 4 (menú interactivo) y 5 (carga real con `fork`/`execv` y reloj de ticks).
+- **Verificación:** salida real de una corrida del modo 5 recogida en `/tmp/opencode/p3_catalogo_out.txt` y reproducida (recortada) en la sección 7.
+- **Estado del código:** versión final que combina la implementación propia con el código de referencia entregado por otra persona, conservando `execv` real y añadiendo el catálogo automático de ejecutables de `$PATH`.
 
 ## 2. Objetivo
 
-Desarrollar un simulador de administración de memoria con paginación en C que permita:
+Implementar un simulador de paginación en C que haga tangible la relación entre páginas virtuales y marcos físicos: 256 marcos de 4096 bytes reservados con `calloc`, procesos simulados con asignación *first-fit*, visualización del estado de la memoria y ejecución real de binarios ELF mediante `fork` + `execv`.
 
-1. Visualizar la memoria física dividida en marcos de página.
-2. Crear procesos que se dividen en bloques y se cargan en marcos libres.
-3. Liberar procesos y reasignar los marcos liberados a otros procesos en espera.
-4. Ejecutar una demostración automática que muestre todo el ciclo de vida.
-5. Cargar y ejecutar binarios reales en un buffer físico de 256 marcos de 4096 bytes (1 MiB), midiendo el tiempo real y proyectando un tiempo simulado adicional `+t`, sin bloquear la interfaz.
+La versión final se construye **comparando contra el código de referencia** y conservando lo ya desarrollado. De la referencia se integran, con verificaciones propias, cuatro ideas centrales:
+
+1. **Tabla de páginas por proceso** (`EntradaPagina`, lista enlazada página virtual → marco) y metadatos por marco (PID, página virtual y etiqueta `A`–`Z`), que sustituyen el simple arreglo de PIDs como fuente de verdad.
+2. **Validación ELF real** (`validar_elf`) antes de abrir o ejecutar cualquier archivo: magia `ELFMAG`, tamaño mínimo de `Elf64_Ehdr` y descriptor rebobinado para `pread`.
+3. **Carga atómica:** si el binario necesita más páginas que marcos libres, o no hay ranura disponible, se rechaza la solicitud **antes de hacer `fork`**; nunca queda un hijo con memoria parcial.
+4. **Resolución por nombre desde `$PATH`:** `inicializar_catalogo` indexa los ELF ejecutables de `$PATH` y `lanzar_token` convierte un nombre suelto en su ruta completa (primera coincidencia), con avisos para builtins y nombres no encontrados.
+5. **Reloj de ticks y salida limpia:** cada `DURACION_TICK` segundos (10 por defecto, 1 con `-DDURACION_TICK=1`) se descuenta un tick de vida (10–24) de cada proceso; al llegar a cero se libera, y `SIGINT`/EOF terminan con `sigaction` + bandera `volatile sig_atomic_t`, liberando tablas, marcos y memoria.
+
+Se conserva, además, la ejecución real del binario con `execv` y sus argumentos, tal como en la referencia y en la versión anterior. El mapa y el resumen de procesos muestran ahora `nombre -> /ruta/completa`, de modo que `ls -> /usr/bin/ls` hace visible qué archivo se cargó realmente.
 
 ## 3. Instrucciones de la actividad
 
-> Desarrollar un simulador de administración de memoria y paginación que permita crear procesos, asignarles bloques de memoria, visualizar el estado de la memoria física y liberar procesos para reasignar memoria. La extensión del modo 5 ejecuta binarios reales y copia sus páginas al buffer físico.
+1. Modelar la memoria física como un arreglo de marcos de página de tamaño fijo, con un buffer real de 1 MiB accesible por índice de marco.
+2. Crear y finalizar procesos por bloques, usando asignación *first-fit* y mostrando el estado de la memoria y de cada ranura.
+3. Ofrecer una demostración automática y un menú interactivo para ejercitar el ciclo completo de vida de los procesos.
+4. Cargar ejecutables reales desde rutas o desde nombres resueltos en `$PATH`, copiar sus páginas al buffer físico y ejecutarlos con `fork`/`execv`, manteniendo la interfaz disponible mientras se ejecutan.
+5. Indexar los ejecutables ELF de `$PATH`, conservar la primera ruta por nombre y mostrar la ruta completa en el mapa y en el estado.
+6. Comparar la implementación propia con el código de referencia e incorporar la tabla de páginas, la validación ELF, la carga atómica, el reloj de ticks y el manejo limpio de señales, sin perder las funciones originales.
+7. Documentar el código fuente completo, todas las funciones propias y todas las funciones/macros nativos, además de diagramas de flujo y una corrida real.
 
 ## 4. Requisitos y entorno
 
-- Sistema operativo: Linux.
-- Compilador: gcc (probado con `gcc -O2 -Wall -Wextra`, sin advertencias).
-- Librerías: solo las del estándar y POSIX (`stdio.h`, `stdlib.h`, `string.h`, `unistd.h`, `errno.h`, `signal.h`, `fcntl.h`, `sys/select.h`, `sys/stat.h`, `sys/types.h`, `sys/wait.h`, `time.h`). Sin dependencias externas.
-
-Compilación:
-
-```bash
-cd programs
-gcc -O2 -Wall -Wextra -o program-3 program-3.c
-```
+| Requisito | Valor usado |
+|---|---|
+| Lenguaje | C, compilado con `gcc -O2 -Wall -Wextra` |
+| Estándar / características | `_POSIX_C_SOURCE 200809L`, `_DEFAULT_SOURCE 1` |
+| Memoria física | 256 marcos × 4096 bytes = 1 MiB (`calloc`) |
+| Procesos simultáneos | 26 ranuras con etiquetas `'A'`..`'Z'` (`MAX_PROCESOS 26`) |
+| Tamaño de página | 4096 bytes (`PAGINA_BYTES`) |
+| Duración de un tick | `DURACION_TICK 10` s por defecto; `-DDURACION_TICK=1` para pruebas |
+| Vida de un proceso real | `TICK_MIN 10` a `TICK_MAX 24` ticks aleatorios |
+| Argumentos por binario | hasta `MAX_ARGS 16` |
+| Entrada interactiva | `fgets` + `atoi`; `select` no bloqueante en el modo 5 |
+| Catálogo de `$PATH` | hasta `MAX_CATALOGO 4096` entradas, nombres de `MAX_NOMBRE_CMD 128` y rutas de `MAX_RUTA_CMD 512` |
+| Señales | `sigaction(SIGINT, ...)`, bandera `volatile sig_atomic_t` |
+| Cabeceras | `stdio.h`, `stdlib.h`, `string.h`, `dirent.h`, `unistd.h`, `errno.h`, `signal.h`, `fcntl.h`, `sys/select.h`, `sys/stat.h`, `sys/types.h`, `sys/wait.h`, `time.h`, `elf.h` |
 
 ## 5. Implementación realizada
 
-El programa completo vive en un solo archivo (`programs/program-3.c`, 1013 líneas, 30 funciones propias). A continuación se explica **todo el código en el mismo orden en que aparece en el archivo**: cabeceras, constantes, estructuras de datos, cada función y al final un recorrido detallado de `main()`. Las secciones 5.17 a 5.23 documentan las funciones nuevas o modificadas por la carga real de binarios; en total hay 20 apartados de funciones (5.6 a 5.23).
-
-### 5.1 Cabeceras e includes (líneas 1–12)
-```c
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-#include <errno.h>
-#include <signal.h>
-#include <fcntl.h>
-#include <sys/select.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <time.h>
-```
-- **`<stdio.h>`** — E/S estándar (`printf`, `fprintf`, `fgets`, `putchar`, `fflush`, `perror`). Imprime los estados y el volcado hexadecimal y lee la entrada del usuario.
-- **`<stdlib.h>`** — Biblioteca general (`atoi`, `rand`, `srand`, `calloc`, `free`, `exit`). Convierte cadenas, siembra la duración aleatoria y reserva/libera el buffer físico.
-- **`<string.h>`** — Manipulación de cadenas y memoria (`strncpy`, `strcspn`, `strrchr`, `memset`). Copia nombres y rutas, quita saltos de línea, extrae el nombre base y rellena de ceros los marcos.
-- **`<unistd.h>`** — Funciones POSIX (`usleep`, `fork`, `getpid`, `access`, `pread`, `close`, `_exit`, `execv`). Pausa la animación, crea y ejecuta procesos, valida permisos, lee bloques del binario y cierra descriptores.
-- **`<errno.h>`** — Código de error (`errno`). Permite distinguir los errores de `select` (`EINTR`) y los mensajes de `perror`.
-- **`<signal.h>`** — Envío de señales (`kill`, `SIGTERM`). Termina los hijos reales al salir del modo 5.
-- **`<fcntl.h>`** — `open` y la bandera `O_RDONLY`. Abre cada binario para copiar sus bloques con `pread`.
-- **`<sys/select.h>`** — `select`, `fd_set`, `FD_ZERO`, `FD_SET`, `struct timeval`. Espera entrada del usuario con un límite de 200 ms mientras se recolectan hijos.
-- **`<sys/stat.h>`** — `stat`, `struct stat`, `S_ISREG`. Valida que la ruta sea un archivo regular y obtiene `st_size` para calcular los bloques.
-- **`<sys/types.h>`** — Tipos de sistema (`pid_t`, `off_t`, `ssize_t`). Identifica hijos y desplazamientos de archivo.
-- **`<sys/wait.h>`** — `waitpid`, `WNOHANG`. Recolecta hijos sin bloquear la interfaz y anota el tiempo real.
-- **`<time.h>`** — `clock_gettime`, `CLOCK_MONOTONIC`, `timespec`, `time`. Mide el tiempo real y siembra el generador aleatorio.
-
-### 5.2 Constantes (líneas 14–22)
-```c
-#define TOTAL_FRAMES 256
-#define MAX_PROCESOS 10
-#define MAX_NOMBRE 30
-#define MAX_RUTA 256
-#define MAX_ARGS 16
-#define PAGINA_BYTES 4096
-#define DURACION_MIN_MS 200
-#define DURACION_MAX_MS 3000
-#define ESPERA_SELECT_US 200000
-```
-- **`TOTAL_FRAMES`** — 256 marcos de página; con 4096 bytes cada uno son 1 MiB de buffer físico real.
-- **`MAX_PROCESOS`** — capacidad máxima de la cola de procesos (10).
-- **`MAX_NOMBRE`** — longitud máxima del nombre visible de un proceso (30 caracteres).
-- **`MAX_RUTA`** — espacio reservado para la ruta completa del binario (256 caracteres); vacío en los modos simulados.
-- **`MAX_ARGS`** — máximo de argumentos para `execv` (16, incluido el `NULL` final, es decir hasta 15 argumentos reales).
-- **`PAGINA_BYTES`** — tamaño de página y de cada marco (4096 bytes); también es el paso del `offset` en `pread`.
-- **`DURACION_MIN_MS`** y **`DURACION_MAX_MS`** — rango del plazo simulado asignado a cada binario (200 a 3000 ms). Ya no es un tiempo de sueño: es el `+t` que se suma al tiempo real medido.
-- **`ESPERA_SELECT_US`** — 200000 microsegundos (200 ms) de espera máxima en `select`.
-
-### 5.3 Colores ANSI (líneas 24–29)
-```c
-/* Colores ANSI */
-#define RESET   "\033[0m"
-#define ROJO    "\033[31m"
-#define VERDE   "\033[32m"
-#define AMARILLO "\033[33m"
-#define GRIS    "\033[90m"
-```
-Secuencias de escape ANSI que cambian el color del texto en la terminal: **`RESET`** restaura el color por defecto; **`ROJO`** marca procesos parcialmente cargados o en espera; **`VERDE`** marca marcos ocupados y procesos completos; **`AMARILLO`** marca procesos terminados esperando descarga; **`GRIS`** marca los marcos libres.
-
-### 5.4 Estructura de datos: `Proceso` (líneas 31–42)
-```c
-/* Estructura que representa un proceso */
-typedef struct {
-    int pid;
-    char nombre[MAX_NOMBRE];
-    int bloques_total;
-    int bloques_cargados;
-    char ruta[MAX_RUTA];       /* vacia en los modos simulados */
-    double inicio_seg;         /* instante de lanzamiento (CLOCK_MONOTONIC) */
-    long duracion_sim_ms;      /* tiempo simulado asignado */
-    double tiempo_real;        /* tiempo real medido hasta waitpid */
-    int terminado;             /* el hijo real ya fue recolectado */
-} Proceso;
-```
-- **`pid`** — PID real del hijo en el modo 5; PID inventado en los modos 1 a 4.
-- **`nombre`** — etiqueta legible (`navegador`, `true`) o nombre base extraído de la ruta con `strrchr`.
-- **`bloques_total`** y **`bloques_cargados`** — páginas solicitadas y páginas ya residentes en marcos.
-- **`ruta`** — ruta del binario en el modo 5; cadena vacía en los procesos simulados, lo que permite distinguirlos en `asignar_memoria`.
-- **`inicio_seg`** — instante de lanzamiento leído con `clock_gettime(CLOCK_MONOTONIC)`.
-- **`duracion_sim_ms`** — plazo simulado elegido con `duracion_aleatoria()`.
-- **`tiempo_real`** — segundos reales transcurridos hasta que `waitpid` recolectó al hijo.
-- **`terminado`** — indica que el hijo real ya terminó y fue recolectado, pero sus marcos todavía no se descargan.
-
-### 5.5 Estructura de datos: `Sistema` (líneas 44–52)
-```c
-/* Estado completo del sistema de paginacion */
-typedef struct {
-    int marcos[TOTAL_FRAMES];          /* -1 = libre, si no = PID */
-    unsigned char *memoria;            /* buffer fisico real de marcos */
-    size_t offset[TOTAL_FRAMES];       /* offset del archivo en cada marco */
-    size_t bytes[TOTAL_FRAMES];        /* bytes copiados en cada marco */
-    Proceso procesos[MAX_PROCESOS];
-    int num_procesos;
-} Sistema;
-```
-- **`marcos[i]`** — `-1` si el marco está libre; si no, el PID del proceso que lo ocupa.
-- **`memoria`** — puntero al buffer físico real de `TOTAL_FRAMES * PAGINA_BYTES` bytes, reservado con `calloc`.
-- **`offset[i]`** — desplazamiento en el archivo del que se copió el contenido del marco `i`.
-- **`bytes[i]`** — bytes reales leídos del archivo en ese marco (4096 salvo en el último bloque).
-- **`procesos`** y **`num_procesos`** — cola fija de hasta 10 procesos y su cantidad activa.
-
-Declaración adelantada (líneas 54–55): `static int cargar_pendientes(Sistema *s, int idx);` permite que `liberar_proceso` (línea 216, antes de la definición) recargue los bloques pendientes de los procesos reales al liberar marcos.
-
-### 5.6 Función `sistema_init` (líneas 60–73)
-```c
-void sistema_init(Sistema *s) {
-    int i;
-    for (i = 0; i < TOTAL_FRAMES; i++) {
-        s->marcos[i] = -1;
-        s->offset[i] = 0;
-        s->bytes[i] = 0;
-    }
-    s->num_procesos = 0;
-    s->memoria = (unsigned char *)calloc((size_t)TOTAL_FRAMES, PAGINA_BYTES);
-    if (s->memoria == NULL) {
-        perror("calloc");
-        exit(1);
-    }
-}
-```
-Inicializa el sistema: los 256 marcos quedan libres (`-1`), `offset` y `bytes` a cero y la cola vacía. Reserva con `calloc` el buffer físico de 1 MiB; si falla, `perror("calloc")` y `exit(1)`. Es equivalente al arranque de un sistema operativo: toda la memoria física está disponible.
-
-### 5.7 Función `asignar_memoria` (líneas 98–118)
-```c
-void asignar_memoria(Sistema *s) {
-    int j, i;
-    for (j = 0; j < s->num_procesos; j++) {
-        Proceso *p = &s->procesos[j];
-        if (p->ruta[0] != '\0')
-            continue;
-        while (p->bloques_cargados < p->bloques_total) {
-            int libre = -1;
-            for (i = 0; i < TOTAL_FRAMES; i++) {
-                if (s->marcos[i] == -1) {
-                    libre = i;
-                    break;
-                }
-            }
-            if (libre == -1)
-                break; /* memoria fisica llena */
-            s->marcos[libre] = p->pid;
-            p->bloques_cargados++;
-        }
-    }
-}
-```
-Implementa **first-fit** para los procesos simulados. La novedad está en la línea 102: si `p->ruta[0] != '\0'` el proceso se omite, porque los binarios reales no se "simulan" aquí: sus bytes se copian con `pread` desde `cargar_pendientes`. Para el resto, mientras falten bloques, se toma el primer marco `-1`, se le asigna el PID y se incrementa `bloques_cargados`; si no hay marcos libres se rompe el bucle. Se llama al crear, al liberar y dentro de `liberar_proceso` para mantener el estado consistente.
-
-### 5.8 Función `buscar_proceso` (líneas 123–130)
-```c
-int buscar_proceso(const Sistema *s, int pid) {
-    int i;
-    for (i = 0; i < s->num_procesos; i++) {
-        if (s->procesos[i].pid == pid)
-            return i;
-    }
-    return -1;
-}
-```
-Búsqueda lineal por PID, con `Sistema` de solo lectura. Devuelve el índice del proceso en `s->procesos` o `-1`. Se usa para rechazar PIDs duplicados, localizar un proceso al liberarlo y asociar los hijos recolectados por `waitpid`.
-
-### 5.9 Función `mostrar_estado` (líneas 135–179)
-```c
-void mostrar_estado(const Sistema *s) {
-    int i;
-    printf("\n");
-    printf("============================================================\n");
-    printf("  SIMULADOR DE ADMINISTRACION DE MEMORIA Y PAGINACION\n");
-    printf("============================================================\n\n");
-
-    /* Memoria fisica */
-    printf("Memoria Fisica (Marcos de Pagina: %d):\n[ ", TOTAL_FRAMES);
-    for (i = 0; i < TOTAL_FRAMES; i++) {
-        if (s->marcos[i] == -1)
-            printf(GRIS "." RESET " ");
-        else
-            printf(VERDE "P%d" RESET " ", s->marcos[i]);
-    }
-    printf("]\n\n");
-
-    /* Tabla de procesos */
-    printf("Cola de Procesos Activos:\n");
-    printf("---------------------------------------------------------------------------\n");
-    printf("%-5s | %-15s | %-8s | %-8s | %s\n",
-           "PID", "Nombre", "Bloques", "Cargados", "Estado");
-    printf("---------------------------------------------------------------------------\n");
-
-    if (s->num_procesos == 0) {
-        printf("                     (No hay procesos activos)                     \n");
-    } else {
-        for (i = 0; i < s->num_procesos; i++) {
-            const Proceso *p = &s->procesos[i];
-            const char *estado;
-
-            if (p->bloques_cargados >= p->bloques_total)
-                estado = VERDE "EN MEMORIA (COMPLETO)" RESET;
-            else if (p->bloques_cargados > 0)
-                estado = AMARILLO "PARCIALMENTE CARGADO" RESET;
-            else
-                estado = ROJO "EN ESPERA (SWAP)" RESET;
-
-            printf("%-5d | %-15s | %-8d | %-8d | %s\n",
-                   p->pid, p->nombre, p->bloques_total,
-                   p->bloques_cargados, estado);
-        }
-    }
-    printf("---------------------------------------------------------------------------\n\n");
-}
-```
-Imprime el estado de los modos 1 a 4: encabezado, los 256 marcos (`.` gris si libres, `P<pid>` verde si ocupados) y la tabla PID/Nombre/Bloques/Cargados/Estado. El estado es verde `EN MEMORIA (COMPLETO)` si todos los bloques están cargados, amarillo `PARCIALMENTE CARGADO` si tiene al menos uno, y rojo `EN ESPERA (SWAP)` si no tiene ninguno. Con cero procesos imprime un aviso.
-
-### 5.10 Función `agregar_proceso` (líneas 184–211)
-```c
-int agregar_proceso(Sistema *s, int pid, const char *nombre, int bloques) {
-    Proceso *p;
-
-    if (s->num_procesos >= MAX_PROCESOS)
-        return -1; /* cola llena */
-
-    if (buscar_proceso(s, pid) != -1)
-        return -2; /* PID duplicado */
-
-    if (bloques <= 0)
-        return -3; /* bloques invalidos */
-
-    p = &s->procesos[s->num_procesos];
-    p->pid = pid;
-    strncpy(p->nombre, nombre, MAX_NOMBRE - 1);
-    p->nombre[MAX_NOMBRE - 1] = '\0';
-    p->bloques_total = bloques;
-    p->bloques_cargados = 0;
-    p->ruta[0] = '\0';
-    p->inicio_seg = 0.0;
-    p->duracion_sim_ms = 0;
-    p->tiempo_real = 0.0;
-    p->terminado = 0;
-    s->num_procesos++;
-
-    asignar_memoria(s);
-    return 0; /* exito */
-}
-```
-Valida tres condiciones con código propio: `-1` cola llena, `-2` PID duplicado, `-3` bloques inválidos (`<= 0`). Llena el slot siguiente copiando el nombre con terminador nulo explícito, deja `ruta[0] = '\0'` y pone a cero todos los campos de tiempo y estado, incrementa `num_procesos` y llama a `asignar_memoria`. Devuelve `0` en éxito. Ya no se rechazan procesos con más bloques que `TOTAL_FRAMES`: un proceso puede quedar parcialmente cargado y esperar a que se liberen marcos.
-
-### 5.11 Función `liberar_proceso` (líneas 216–254)
-```c
-int liberar_proceso(Sistema *s, int pid) {
-    int idx, i, j;
-    char nombre_eliminado[MAX_NOMBRE];
-
-    idx = buscar_proceso(s, pid);
-    if (idx == -1)
-        return -1; /* no encontrado */
-
-    /* Copiar nombre antes de eliminar */
-    strncpy(nombre_eliminado, s->procesos[idx].nombre, MAX_NOMBRE - 1);
-    nombre_eliminado[MAX_NOMBRE - 1] = '\0';
-
-    /* Liberar marcos en memoria fisica y borrar su contenido */
-    for (i = 0; i < TOTAL_FRAMES; i++) {
-        if (s->marcos[i] == pid) {
-            s->marcos[i] = -1;
-            s->offset[i] = 0;
-            s->bytes[i] = 0;
-            if (s->memoria != NULL)
-                memset(s->memoria + (size_t)i * PAGINA_BYTES, 0, PAGINA_BYTES);
-        }
-    }
-
-    /* Eliminar de la cola (desplazar) */
-    for (j = idx; j < s->num_procesos - 1; j++)
-        s->procesos[j] = s->procesos[j + 1];
-    s->num_procesos--;
-
-    /* Reasignar bloques pendientes: simulados y reales */
-    asignar_memoria(s);
-    for (j = 0; j < s->num_procesos; j++) {
-        if (s->procesos[j].ruta[0] != '\0')
-            cargar_pendientes(s, j);
-    }
-
-    printf("\n[-] Proceso '%s' (PID %d) finalizado y memoria liberada.\n",
-           nombre_eliminado, pid);
-    return 0;
-}
-```
-Flujo de liberación en cinco pasos: (1) buscar el PID, `-1` si no existe; (2) copiar el nombre antes de borrarlo para el mensaje final; (3) recorrer los 256 marcos y, para los que pertenezcan al PID, poner `-1`, `offset = 0`, `bytes = 0` y `memset` de esos 4096 bytes en el buffer físico; (4) desplazar la cola y reducir `num_procesos`; (5) `asignar_memoria` para los simulados y `cargar_pendientes` para cada proceso con `ruta` no vacía, de modo que los binarios reales que esperaban bloques ocupen los marcos recién liberados y vuelvan a copiar sus bytes desde el archivo. Es el mismo principio que un SO al terminar un proceso: limpiar marcos, actualizar tablas y despertar a quienes esperaban memoria.
-
-### 5.12 Función `modo_crear` (líneas 259–314)
-```c
-void modo_crear(Sistema *s) {
-    int pid, bloques;
-    char nombre[MAX_NOMBRE];
-    char linea[128];
-    char respuesta;
-
-    do {
-        if (s->num_procesos >= MAX_PROCESOS) {
-            printf("\n[!] Cola de procesos llena (maximo %d).\n", MAX_PROCESOS);
-            return;
-        }
-
-        printf("\n--- CREAR NUEVO PROCESO ---\n");
-
-        printf("PID: ");
-        if (fgets(linea, sizeof(linea), stdin) == NULL) return;
-        pid = atoi(linea);
-        if (pid <= 0) {
-            printf("[!] PID invalido.\n");
-            continue;
-        }
-
-        if (buscar_proceso(s, pid) != -1) {
-            printf("[!] Ya existe un proceso con PID %d.\n", pid);
-            continue;
-        }
-
-        printf("Nombre: ");
-        if (fgets(nombre, sizeof(nombre), stdin) == NULL) return;
-        nombre[strcspn(nombre, "\n")] = '\0';
-
-        printf("Bloques (>=1): ");
-        if (fgets(linea, sizeof(linea), stdin) == NULL) return;
-        bloques = atoi(linea);
-
-        switch (agregar_proceso(s, pid, nombre, bloques)) {
-            case -1: printf("[!] Cola llena.\n"); break;
-            case -2: printf("[!] PID duplicado.\n"); break;
-            case -3: printf("[!] Bloques invalidos.\n"); break;
-            default:
-                printf("[+] Proceso '%s' agregado.\n", nombre);
-                mostrar_estado(s);
-                break;
-        }
-
-        if (s->num_procesos >= MAX_PROCESOS) {
-            printf("\n[!] Cola de procesos llena (maximo %d).\n", MAX_PROCESOS);
-            return;
-        }
-
-        printf("\nAgregar otro proceso? (s/n): ");
-        if (fgets(linea, sizeof(linea), stdin) == NULL) return;
-        respuesta = linea[0];
-
-    } while (respuesta == 's' || respuesta == 'S');
-}
-```
-Interfaz del modo 1. Bucle `do...while` que comprueba capacidad antes y después de agregar, lee PID y bloques con `fgets` + `atoi` y el nombre con `fgets` + `strcspn`, valida PID positivo y no duplicado, traduce los códigos de `agregar_proceso` a mensajes y repite mientras la respuesta sea `s` o `S`. `fgets` evita los problemas de buffer de `scanf`.
-
-### 5.13 Función `modo_liberar` (líneas 319–335)
-```c
-void modo_liberar(Sistema *s) {
-    int pid;
-    char linea[128];
-
-    if (s->num_procesos == 0) {
-        printf("\n[!] No hay procesos activos.\n");
-        return;
-    }
-
-    printf("\n--- FINALIZAR PROCESO ---\n");
-    printf("PID a finalizar: ");
-    if (fgets(linea, sizeof(linea), stdin) == NULL) return;
-    pid = atoi(linea);
-
-    if (liberar_proceso(s, pid) == -1)
-        printf("[!] No se encontro proceso con PID %d.\n", pid);
-}
-```
-Modo 2: si no hay procesos avisa y termina; si los hay, pide el PID con `fgets` + `atoi`, llama a `liberar_proceso` e informa cuando el PID no existe.
-
-### 5.14 Función `menu_mostrar_opciones` (líneas 340–346)
-```c
-static void menu_mostrar_opciones(void) {
-    printf("\n1. Agregar proceso\n");
-    printf("2. Liberar proceso\n");
-    printf("3. Ver estado\n");
-    printf("4. Salir\n");
-    printf("Seleccione: ");
-}
-```
-Función `static` que imprime las cuatro opciones del menú. Se separó de `modo_menu` para mantener limpia la lógica del bucle.
-
-### 5.15 Función `modo_menu` (líneas 348–426)
-```c
-void modo_menu(Sistema *s) {
-    int opcion;
-    char linea[128];
-    int pid, bloques;
-    char nombre[MAX_NOMBRE];
-
-    do {
-        mostrar_estado(s);
-        menu_mostrar_opciones();
-
-        if (fgets(linea, sizeof(linea), stdin) == NULL) break;
-        opcion = atoi(linea);
-
-        switch (opcion) {
-            case 1:
-                /* Agregar proceso */
-                if (s->num_procesos >= MAX_PROCESOS) {
-                    printf("[!] Cola de procesos llena (maximo %d).\n", MAX_PROCESOS);
-                    break;
-                }
-
-                printf("PID: ");
-                if (fgets(linea, sizeof(linea), stdin) == NULL) return;
-                pid = atoi(linea);
-                if (pid <= 0) {
-                    printf("[!] PID invalido.\n");
-                    break;
-                }
-
-                if (buscar_proceso(s, pid) != -1) {
-                    printf("[!] Ya existe un proceso con PID %d.\n", pid);
-                    break;
-                }
-
-                printf("Nombre: ");
-                if (fgets(nombre, sizeof(nombre), stdin) == NULL) return;
-                nombre[strcspn(nombre, "\n")] = '\0';
-
-                printf("Bloques (>=1): ");
-                if (fgets(linea, sizeof(linea), stdin) == NULL) return;
-                bloques = atoi(linea);
-
-                switch (agregar_proceso(s, pid, nombre, bloques)) {
-                    case -1: printf("[!] Cola llena.\n"); break;
-                    case -2: printf("[!] PID duplicado.\n"); break;
-                    case -3: printf("[!] Bloques invalidos.\n"); break;
-                    default: printf("[+] Proceso '%s' agregado.\n", nombre); break;
-                }
-                break;
-
-            case 2:
-                /* Liberar proceso */
-                if (s->num_procesos == 0) {
-                    printf("[!] No hay procesos activos.\n");
-                    break;
-                }
-
-                printf("PID a finalizar: ");
-                if (fgets(linea, sizeof(linea), stdin) == NULL) return;
-                pid = atoi(linea);
-
-                if (liberar_proceso(s, pid) == -1)
-                    printf("[!] No se encontro proceso con PID %d.\n", pid);
-                break;
-
-            case 3:
-                /* Ver estado (ya se muestra al inicio del ciclo) */
-                break;
-
-            case 4:
-                printf("Saliendo del menu...\n");
-                break;
-
-            default:
-                printf("[!] Opcion invalida.\n");
-                break;
-        }
-    } while (opcion != 4);
-}
-```
-Modo 4: en cada ciclo muestra el estado y el menú, lee la opción con `atoi` y atiende 1 (agregar con las mismas validaciones del modo 1), 2 (liberar), 3 (no hace nada porque el estado ya se imprimió al inicio), 4 (salir) y `default` (opción inválida). Si `fgets` devuelve `NULL` por EOF, rompe el bucle.
-
-### 5.16 Función `modo_auto` (líneas 431–488)
-```c
-void modo_auto(Sistema *s) {
-    printf("\n>>> MODO AUTOMATICO - Demostracion de paginacion <<<\n");
-    usleep(800000);
-
-    /* Paso 1: crear procesos */
-    printf("\n[1] Creando procesos...\n");
-    agregar_proceso(s, 100, "navegador", 5);
-    mostrar_estado(s);
-    usleep(1200000);
-
-    agregar_proceso(s, 200, "editor", 3);
-    mostrar_estado(s);
-    usleep(1200000);
-
-    agregar_proceso(s, 300, "terminal", 4);
-    mostrar_estado(s);
-    usleep(1200000);
-
-    /* Paso 2: crear mas procesos para llenar memoria */
-    printf("\n[2] Agregando mas procesos...\n");
-    agregar_proceso(s, 400, "servidor", 3);
-    mostrar_estado(s);
-    usleep(1200000);
-
-    agregar_proceso(s, 500, "compilador", 2);
-    mostrar_estado(s);
-    usleep(1200000);
-
-    /* Paso 3: liberar un proceso y ver reasignacion */
-    printf("\n[3] Liberando proceso 'editor' (PID 200)...\n");
-    liberar_proceso(s, 200);
-    mostrar_estado(s);
-    usleep(1200000);
-
-    /* Paso 4: liberar otro y crear uno nuevo */
-    printf("\n[4] Liberando 'terminal' (PID 300) y creando 'juego' (PID 600)...\n");
-    liberar_proceso(s, 300);
-    agregar_proceso(s, 600, "juego", 6);
-    mostrar_estado(s);
-    usleep(1200000);
-
-    /* Paso 5: intentar crear mas de los que caben */
-    printf("\n[5] Intentando crear proceso que excede la memoria disponible...\n");
-    agregar_proceso(s, 700, "gigante", 15);
-    mostrar_estado(s);
-    usleep(1200000);
-
-    /* Paso 6: limpiar todo */
-    printf("\n[6] Liberando todos los procesos...\n");
-    liberar_proceso(s, 100);
-    liberar_proceso(s, 400);
-    liberar_proceso(s, 500);
-    liberar_proceso(s, 600);
-    liberar_proceso(s, 700);
-    mostrar_estado(s);
-
-    printf(">>> DEMO COMPLETADA <<<\n");
-}
-```
-Modo 3: seis pasos predefinidos con pausas de `usleep(1200000)` entre ellos: crear navegador/editor/terminal, agregar servidor y compilador hasta llenar 256 marcos, liberar el editor para ver la reasignación, liberar terminal y crear juego, intentar un gigante de 15 bloques y, por último, liberar todos los procesos. Cada paso termina con `mostrar_estado`.
-
-### 5.17 Gestión del buffer: `sistema_limpiar` y `sistema_destruir` (líneas 76–92)
-```c
-static void sistema_limpiar(Sistema *s) {
-    int i;
-    for (i = 0; i < TOTAL_FRAMES; i++) {
-        s->marcos[i] = -1;
-        s->offset[i] = 0;
-        s->bytes[i] = 0;
-    }
-    if (s->memoria != NULL)
-        memset(s->memoria, 0, (size_t)TOTAL_FRAMES * PAGINA_BYTES);
-    s->num_procesos = 0;
-}
-
-/* Libera el buffer fisico al terminar el programa */
-static void sistema_destruir(Sistema *s) {
-    free(s->memoria);
-    s->memoria = NULL;
-}
-```
-- **`sistema_limpiar`** reinicia `marcos`, `offset` y `bytes`, hace `memset` de todo el buffer a cero y pone `num_procesos = 0`, **sin liberar la memoria**. Así el modo 5 puede reiniciarse (`t` o salida) sin volver a reservar 1 MiB.
-- **`sistema_destruir`** sí llama a `free(s->memoria)` y deja el puntero en `NULL`. Se invoca al terminar `main` (y en la rama `default`), cerrando correctamente el ciclo de vida del buffer.
-
-### 5.18 Cambios en `asignar_memoria` y `liberar_proceso` (líneas 98–118 y 216–254)
-
-El código completo de ambas funciones ya se mostró en 5.7 y 5.11. Respecto a la versión anterior hay tres cambios funcionales:
-
-1. `asignar_memoria` **omite** los procesos con `ruta[0] != '\0'` (líneas 102–103): no les asigna marcos "de cartón", porque sus páginas se copian byte a byte desde el archivo.
-2. `liberar_proceso` **borra el contenido físico** de los marcos liberados con `memset` (líneas 234–235) y también resetea `offset` y `bytes`, para que un marco reciclado no conserve bytes de otro binario.
-3. Después de reasignar, `liberar_proceso` llama a `cargar_pendientes` (líneas 246–249) para los procesos reales. Esta llamada es posible gracias a la declaración adelantada de la línea 55.
-
-### 5.19 Utilidades de tiempo y validación: `ahora_segundos`, `duracion_aleatoria`, `es_ejecutable` (líneas 494–521)
-```c
-/* Instante actual en segundos usando un reloj monotonic */
-static double ahora_segundos(void) {
-    struct timespec ts;
-
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-        return 0.0;
-
-    return (double)ts.tv_sec + (double)ts.tv_nsec / 1000000000.0;
-}
-
-/* Duracion aleatoria entre DURACION_MIN_MS y DURACION_MAX_MS */
-static unsigned int duracion_aleatoria(void) {
-    return DURACION_MIN_MS +
-           (unsigned int)(rand() % (DURACION_MAX_MS - DURACION_MIN_MS + 1));
-}
-
-/* Verifica que la ruta sea un archivo regular ejecutable */
-static int es_ejecutable(const char *ruta) {
-    struct stat st;
-
-    if (stat(ruta, &st) != 0)
-        return 0;
-    if (!S_ISREG(st.st_mode))
-        return 0;
-    if (access(ruta, X_OK) != 0)
-        return 0;
-    return 1;
-}
-```
-- **`ahora_segundos`** lee `CLOCK_MONOTONIC` con `clock_gettime` y devuelve `tv_sec + tv_nsec/1e9` como `double`; es inmune a cambios del reloj de pared. Devuelve `0.0` si la llamada falla. Es la base de `inicio_seg`, de `tiempo_real` y del plazo de descarga.
-- **`duracion_aleatoria`** ya **no duerme** al hijo: devuelve `DURACION_MIN_MS + rand() % (rango + 1)`, es decir de 200 a 3000 ms. Ese número es el tiempo simulado `+t` que se anota al lanzar el binario.
-- **`es_ejecutable`** encadena `stat`, `S_ISREG` y `access(X_OK)`. Sin esta validación no se abriría ni se ejecutaría una ruta que no sea un archivo regular ejecutable.
-
-### 5.20 Copia física de bloques: `buscar_marco_libre`, `cargar_bloque_desde_archivo`, `cargar_pendientes`, `agregar_proceso_real` (líneas 523–622)
-```c
-/* Busca el primer marco libre; devuelve -1 si no hay espacio */
-static int buscar_marco_libre(const Sistema *s) {
-    int i;
-    for (i = 0; i < TOTAL_FRAMES; i++) {
-        if (s->marcos[i] == -1)
-            return i;
-    }
-    return -1;
-}
-
-/*
- * Copia fisicamente un bloque del archivo a un marco real.
- * El bloque se lee con pread desde (bloque * PAGINA_BYTES) y se guarda
- * en memoria[marco * PAGINA_BYTES]. El resto del marco se rellena con ceros.
- */
-static int cargar_bloque_desde_archivo(Sistema *s, int idx, int marco, int bloque) {
-    Proceso *p = &s->procesos[idx];
-    unsigned char *destino;
-    off_t offset;
-    ssize_t leidos;
-    int fd;
-
-    fd = open(p->ruta, O_RDONLY);
-    if (fd < 0) {
-        perror("open");
-        return -1;
-    }
-
-    offset = (off_t)bloque * PAGINA_BYTES;
-    destino = s->memoria + (size_t)marco * PAGINA_BYTES;
-    leidos = pread(fd, destino, PAGINA_BYTES, offset);
-    close(fd);
-
-    if (leidos < 0) {
-        perror("pread");
-        return -1;
-    }
-
-    memset(destino + leidos, 0, (size_t)(PAGINA_BYTES - leidos));
-    s->marcos[marco] = p->pid;
-    s->offset[marco] = (size_t)offset;
-    s->bytes[marco] = (size_t)leidos;
-    p->bloques_cargados++;
-
-    printf("  [+] marco %3d  <- %s  bloque %d  offset %8zu  %zu bytes\n",
-           marco, p->nombre, bloque, (size_t)offset, (size_t)leidos);
-    return 0;
-}
-
-/* Copia al buffer real todos los bloques pendientes de un proceso real */
-static int cargar_pendientes(Sistema *s, int idx) {
-    Proceso *p = &s->procesos[idx];
-    int cargados = 0;
-
-    if (p->ruta[0] == '\0')
-        return 0;
-
-    while (p->bloques_cargados < p->bloques_total) {
-        int libre = buscar_marco_libre(s);
-        if (libre < 0)
-            break; /* memoria fisica llena */
-        if (cargar_bloque_desde_archivo(s, idx, libre, p->bloques_cargados) != 0)
-            break;
-        cargados++;
-    }
-    return cargados;
-}
-
-/* Registra un proceso real y copia sus bloques al buffer fisico */
-static int agregar_proceso_real(Sistema *s, const char *ruta, int pid,
-                                int bloques, long duracion_ms) {
-    Proceso *p;
-    const char *nombre;
-
-    if (s->num_procesos >= MAX_PROCESOS)
-        return -1;
-
-    if (buscar_proceso(s, pid) != -1)
-        return -2;
-
-    nombre = strrchr(ruta, '/');
-    nombre = (nombre != NULL) ? nombre + 1 : ruta;
-
-    p = &s->procesos[s->num_procesos];
-    p->pid = pid;
-    strncpy(p->nombre, nombre, MAX_NOMBRE - 1);
-    p->nombre[MAX_NOMBRE - 1] = '\0';
-    p->bloques_total = bloques;
-    p->bloques_cargados = 0;
-    strncpy(p->ruta, ruta, MAX_RUTA - 1);
-    p->ruta[MAX_RUTA - 1] = '\0';
-    p->inicio_seg = ahora_segundos();
-    p->duracion_sim_ms = duracion_ms;
-    p->tiempo_real = 0.0;
-    p->terminado = 0;
-    s->num_procesos++;
-
-    cargar_pendientes(s, s->num_procesos - 1);
-    return 0;
-}
-```
-- **`buscar_marco_libre`** devuelve el primer índice con `marcos[i] == -1` o `-1` si los 256 están ocupados. Es el `first-fit` reutilizado por la carga real.
-- **`cargar_bloque_desde_archivo`** es el corazón de la copia: `open(p->ruta, O_RDONLY)`, `offset = (off_t)bloque * 4096`, `destino = memoria + marco*4096` y `pread(fd, destino, 4096, offset)`. `pread` lee en una posición absoluta sin desplazar el cursor, así que cada bloque va a su marco sin importar el orden. Después `close`, `memset(destino + leidos, 0, 4096 - leidos)` para completar el marco, registro de `marcos[marco] = p->pid`, `offset[marco]` y `bytes[marco]`, incremento de `bloques_cargados` y una línea de traza con marco, nombre, bloque, offset y bytes. Devuelve `-1` si falla `open` o `pread`.
-- **`cargar_pendientes`** repite esa copia mientras queden bloques por cargar: pide un marco libre, llama a `cargar_bloque_desde_archivo` con `p->bloques_cargados` como número de bloque y cuenta cuántos copió. Se usa al registrar el proceso y otra vez después de liberar otro proceso.
-- **`agregar_proceso_real`** valida capacidad y PID, extrae el nombre base con `strrchr`, guarda la ruta, anota `inicio_seg = ahora_segundos()` y `duracion_sim_ms`, inicializa `tiempo_real = 0` y `terminado = 0`, incrementa `num_procesos` y dispara `cargar_pendientes` sobre el índice recién creado. Devuelve `0`, `-1` (cola llena) o `-2` (PID duplicado).
-
-### 5.21 Visualización y volcado: `mostrar_estado_carga`, `mostrar_marco` (líneas 624–715)
-```c
-/* Estado del modo de carga real: marcos, tiempos y bytes copiados */
-static void mostrar_estado_carga(const Sistema *s) {
-    int i;
-    size_t ocupados = 0;
-
-    printf("\n============================================================\n");
-    printf("  CARGA REAL DE BINARIOS EN MEMORIA FISICA\n");
-    printf("============================================================\n");
-    printf("Marcos: %d x %d bytes = %.2f MiB\n\n", TOTAL_FRAMES, PAGINA_BYTES,
-           (double)TOTAL_FRAMES * PAGINA_BYTES / (1024.0 * 1024.0));
-
-    for (i = 0; i < TOTAL_FRAMES; i++) {
-        if (i % 16 == 0)
-            printf("%3d: ", i);
-        if (s->marcos[i] == -1)
-            printf(GRIS " .   " RESET);
-        else {
-            printf(VERDE "%6d" RESET, s->marcos[i]);
-            ocupados++;
-        }
-        if (i % 16 == 15)
-            printf("\n");
-    }
-    printf("\nMarcos ocupados: %zu de %d\n\n", ocupados, TOTAL_FRAMES);
-
-    printf("%-8s | %-24s | %5s | %5s | %9s | %9s | %s\n",
-           "PID", "Archivo", "Blq", "Carg", "Real(s)", "+Sim(s)", "Estado");
-    printf("--------------------------------------------------------------------------------\n");
-
-    if (s->num_procesos == 0) {
-        printf("(sin procesos)\n");
-    } else {
-        for (i = 0; i < s->num_procesos; i++) {
-            const Proceso *p = &s->procesos[i];
-            const char *estado;
-            double simulado = p->duracion_sim_ms / 1000.0 - p->tiempo_real;
-
-            if (simulado < 0.0)
-                simulado = 0.0;
-
-            if (p->terminado)
-                estado = AMARILLO "TERMINADO (esperando descarga)" RESET;
-            else if (p->bloques_cargados >= p->bloques_total)
-                estado = VERDE "EN MEMORIA" RESET;
-            else
-                estado = ROJO "PARCIAL" RESET;
-
-            printf("%-8d | %-24.24s | %5d | %5d | %9.3f | %9.3f | %s\n",
-                   p->pid, p->nombre, p->bloques_total, p->bloques_cargados,
-                   p->tiempo_real, simulado, estado);
-        }
-    }
-    printf("--------------------------------------------------------------------------------\n");
-
-    printf("Detalle de marcos ocupados (maximo 24):\n");
-    ocupados = 0;
-    for (i = 0; i < TOTAL_FRAMES && ocupados < 24; i++) {
-        if (s->marcos[i] != -1) {
-            printf("  marco %3d: PID %d, offset %8zu, %4zu bytes\n",
-                   i, s->marcos[i], s->offset[i], s->bytes[i]);
-            ocupados++;
-        }
-    }
-    printf("\n");
-}
-
-/* Volcado hexadecimal de un marco para verificar los bytes copiados */
-static void mostrar_marco(const Sistema *s, int marco) {
-    const unsigned char *datos;
-    size_t i, j;
-
-    if (marco < 0 || marco >= TOTAL_FRAMES || s->marcos[marco] == -1) {
-        printf("[!] El marco %d no esta ocupado.\n", marco);
-        return;
-    }
-
-    datos = s->memoria + (size_t)marco * PAGINA_BYTES;
-    printf("\nMarco %d (PID %d, offset %zu, %zu bytes):\n",
-           marco, s->marcos[marco], s->offset[marco], s->bytes[marco]);
-
-    for (i = 0; i < 64; i += 16) {
-        printf("  %04zx  ", i);
-        for (j = 0; j < 16; j++)
-            printf("%02x ", datos[i + j]);
-        printf(" |");
-        for (j = 0; j < 16; j++) {
-            unsigned char c = datos[i + j];
-            putchar((c >= 32 && c < 127) ? c : '.');
-        }
-        printf("|\n");
-    }
-}
-```
-- **`mostrar_estado_carga`** sustituye a `mostrar_estado` en el modo 5. Muestra `256 x 4096 bytes = 1.00 MiB`, el mapa de los 256 marcos en filas de 16, el contador de ocupados, la tabla con PID, archivo, bloques, cargados, tiempo real, `+Sim(s)` y estado (`TERMINADO (esperando descarga)`, `EN MEMORIA` o `PARCIAL`), y el detalle de hasta 24 marcos con su PID, offset y bytes. `+Sim(s)` es `duracion_sim_ms/1000 - tiempo_real`, limitado a cero si el hijo tardó más que el plazo.
-- **`mostrar_marco`** (comando `v <marco>`) verifica que el marco exista y esté ocupado, apunta a `memoria + marco*4096` e imprime 64 bytes en cuatro filas de 16, con desplazamiento hexadecimal (`0000`, `0010`, `0020`, `0030`), bytes en hex y una columna ASCII con `putchar` (los bytes no imprimibles se muestran como `.`). Permite verificar que la cabecera del binario copiado es efectivamente `.ELF`.
-
-### 5.22 Ejecución, recolección, descarga y parseo (líneas 717–862)
-```c
-/*
- * Lanza un binario real: valida la ruta, crea un hijo que ejecuta
- * execv con los argumentos dados y copia byte a byte cada bloque
- * del archivo al buffer fisico del simulador.
- */
-static int ejecutar_binario(Sistema *s, int argc, char **argv, int start) {
-    struct stat st;
-    char *args[MAX_ARGS];
-    char *ruta;
-    int nargs = 0;
-    int bloques;
-    long duracion;
-    pid_t hijo;
-
-    if (start >= argc) {
-        printf("[!] Uso: e <ruta_del_ejecutable> [argumentos...]\n");
-        return -1;
-    }
-    ruta = argv[start];
-
-    if (!es_ejecutable(ruta)) {
-        printf("[!] '%s' no es un archivo ejecutable valido.\n", ruta);
-        return -1;
-    }
-
-    if (stat(ruta, &st) != 0) {
-        perror("stat");
-        return -1;
-    }
-
-    bloques = (int)((st.st_size + PAGINA_BYTES - 1) / PAGINA_BYTES);
-    if (bloques < 1)
-        bloques = 1;
-
-    while (start + nargs < argc && nargs < MAX_ARGS - 1) {
-        args[nargs] = argv[start + nargs];
-        nargs++;
-    }
-    args[nargs] = NULL;
-
-    duracion = (long)duracion_aleatoria();
-
-    hijo = fork();
-    if (hijo < 0) {
-        perror("fork");
-        return -1;
-    }
-
-    if (hijo == 0) {
-        execv(ruta, args);
-        perror("execv");
-        _exit(127);
-    }
-
-    if (agregar_proceso_real(s, ruta, (int)hijo, bloques, duracion) != 0) {
-        kill(hijo, SIGTERM);
-        waitpid(hijo, NULL, 0);
-        printf("[!] No se pudo registrar '%s' (cola llena o PID duplicado).\n", ruta);
-        return -1;
-    }
-
-    printf("[+] Ejecutando '%s': PID %d, %d bloques, t simulado %ld ms\n",
-           ruta, (int)hijo, bloques, duracion);
-    return 0;
-}
-
-/* Recolecta hijos terminados; anota el tiempo real, aun sin descargar */
-static int reapear_hijos(Sistema *s) {
-    int cambios = 0;
-    int estado;
-    int idx;
-    pid_t pid;
-
-    while ((pid = waitpid(-1, &estado, WNOHANG)) > 0) {
-        idx = buscar_proceso(s, (int)pid);
-        if (idx != -1) {
-            s->procesos[idx].terminado = 1;
-            s->procesos[idx].tiempo_real =
-                ahora_segundos() - s->procesos[idx].inicio_seg;
-            cambios = 1;
-        }
-    }
-    return cambios;
-}
-
-/* Descarga los procesos cuyo tiempo real + simulado ya se cumplio */
-static int descargar_procesos(Sistema *s) {
-    double ahora = ahora_segundos();
-    double transcurrido;
-    double simulado;
-    int cambios = 0;
-    int i = 0;
-
-    while (i < s->num_procesos) {
-        Proceso *p = &s->procesos[i];
-
-        transcurrido = ahora - p->inicio_seg;
-        if (p->terminado && transcurrido * 1000.0 >= (double)p->duracion_sim_ms) {
-            simulado = p->duracion_sim_ms / 1000.0 - p->tiempo_real;
-            if (simulado < 0.0)
-                simulado = 0.0;
-
-            printf("\n[-] Descargando '%s' (PID %d): real %.3f s + %.3f s (simulado)\n",
-                   p->nombre, p->pid, p->tiempo_real, simulado);
-            liberar_proceso(s, p->pid);
-            cambios = 1;
-        } else {
-            i++;
-        }
-    }
-    return cambios;
-}
-
-/* Termina los hijos reales y deja el sistema listo para reutilizarlo */
-static void terminar_todos(Sistema *s) {
-    int i;
-
-    for (i = 0; i < s->num_procesos; i++)
-        kill((pid_t)s->procesos[i].pid, SIGTERM);
-
-    for (i = 0; i < s->num_procesos; i++)
-        waitpid((pid_t)s->procesos[i].pid, NULL, 0);
-
-    sistema_limpiar(s);
-    printf("[+] Todos los procesos terminados y la memoria fue liberada.\n");
-}
-
-/* Divide una linea en argumentos separados por espacios */
-static int dividir_comandos(char *linea, char **argv, int max) {
-    int n = 0;
-    char *p = linea;
-
-    while (*p != '\0' && n < max - 1) {
-        while (*p == ' ' || *p == '\t')
-            p++;
-        if (*p == '\0')
-            break;
-        argv[n++] = p;
-        while (*p != '\0' && *p != ' ' && *p != '\t')
-            p++;
-        if (*p != '\0')
-            *p++ = '\0';
-    }
-    argv[n] = NULL;
-    return n;
-}
-```
-- **`ejecutar_binario`** valida la ruta, calcula `bloques = ceil(st_size / 4096)` (al menos 1), copia los argumentos de `argv[start...]` en `args[]` con tope `MAX_ARGS - 1` y terminador `NULL`, elige `duracion_aleatoria()` y hace `fork`. El hijo llama a **`execv(ruta, args)`**: si tiene éxito pasa a ser el binario solicitado con sus argumentos; si falla, `perror("execv")` y `_exit(127)`. El padre llama a `agregar_proceso_real`; si no hay sitio, mata y recolecta al hijo. Finalmente imprime `Ejecutando '<ruta>': PID ..., ... bloques, t simulado ... ms`. La carga de bytes la hace `agregar_proceso_real` → `cargar_pendientes` → `pread`.
-- **`reapear_hijos`** usa `waitpid(-1, &estado, WNOHANG)` en bucle. Para cada hijo registrado marca `terminado = 1` y calcula `tiempo_real = ahora_segundos() - inicio_seg`. Devuelve `1` si hubo cambios para redibujar el estado. **No libera marcos**: el hijo puede terminar en 0.2 s mientras su plazo simulado es de 2 s.
-- **`descargar_procesos`** recorre la cola; si el proceso está terminado y `ahora - inicio_seg >= duracion_sim_ms/1000`, calcula `simulado = duracion_sim_ms/1000 - tiempo_real` (nunca negativo), imprime `Descargando '<nombre>' (PID ...): real X s + Y s (simulado)` y llama a `liberar_proceso`, que limpia los marcos y recarga los bloques pendientes de los demás binarios. Devuelve `1` si descargó algo.
-- **`terminar_todos`** envía `SIGTERM` a cada PID, los espera con `waitpid` y llama a `sistema_limpiar` (no a `sistema_init`) para conservar el buffer entre sesiones del modo 5.
-- **`dividir_comandos`** separa la línea del comando `e` por espacios o tabuladores, colocando `'\0'` en los separadores y `NULL` al final de `argv`; devuelve el número de argumentos. Es lo que permite `e /bin/sleep 5`.
-
-### 5.23 Modo 5, ayuda y `main` (líneas 864–1013)
-```c
-/*
- * Modo 5: carga efectiva de binarios. Mantiene la interfaz no bloqueante
- * para lanzar mas ejecutables mientras los anteriores siguen cargados.
- */
-void modo_fork(Sistema *s, int argc, char **argv) {
-    char linea[512];
-    char *args[MAX_ARGS];
-    fd_set rfds;
-    struct timeval tv;
-    int listo;
-    int mostrar_prompt = 1;
-    int i;
-
-    srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
-
-    for (i = 2; i < argc; i++)
-        ejecutar_binario(s, argc, argv, i);
-
-    printf("\n=== MODO 5: CARGA REAL DE BINARIOS ===\n");
-    printf("Comandos:\n");
-    printf("  e <ruta> [args]  ejecutar un binario real (con argumentos)\n");
-    printf("  v <marco>        volcar 64 bytes de un marco ocupado\n");
-    printf("  l                mostrar el estado\n");
-    printf("  t                terminar todos los procesos\n");
-    printf("  q                salir\n\n");
-
-    mostrar_estado_carga(s);
-
-    while (1) {
-        if (reapear_hijos(s) || descargar_procesos(s)) {
-            mostrar_estado_carga(s);
-            mostrar_prompt = 1;
-        }
-
-        if (mostrar_prompt) {
-            printf("fork> ");
-            fflush(stdout);
-            mostrar_prompt = 0;
-        }
-
-        FD_ZERO(&rfds);
-        FD_SET(STDIN_FILENO, &rfds);
-        tv.tv_sec = 0;
-        tv.tv_usec = ESPERA_SELECT_US;
-
-        listo = select(STDIN_FILENO + 1, &rfds, NULL, NULL, &tv);
-
-        if (listo < 0) {
-            if (errno == EINTR)
-                continue;
-            perror("select");
-            break;
-        }
-
-        if (listo == 0)
-            continue;
-
-        if (fgets(linea, sizeof(linea), stdin) == NULL)
-            break;
-
-        linea[strcspn(linea, "\n")] = '\0';
-
-        if (linea[0] == 'q' || linea[0] == 'Q') {
-            break;
-        } else if (linea[0] == 't' || linea[0] == 'T') {
-            terminar_todos(s);
-            mostrar_estado_carga(s);
-        } else if (linea[0] == 'l' || linea[0] == 'L' || linea[0] == '\0') {
-            mostrar_estado_carga(s);
-        } else if (linea[0] == 'e' || linea[0] == 'E') {
-            int n = dividir_comandos(linea + 1, args, MAX_ARGS);
-            if (n < 1)
-                printf("[!] Uso: e <ruta_del_ejecutable> [argumentos...]\n");
-            else
-                ejecutar_binario(s, n, args, 0);
-            mostrar_estado_carga(s);
-        } else if (linea[0] == 'v' || linea[0] == 'V') {
-            mostrar_marco(s, atoi(linea + 1));
-        } else {
-            printf("[!] Comando no reconocido.\n");
-        }
-
-        mostrar_prompt = 1;
-    }
-
-    terminar_todos(s);
-    printf("Saliendo del modo fork.\n");
-}
-
-/* ----------------------------------------------------------------
- *  Uso del programa
- * ---------------------------------------------------------------- */
-void uso(const char *prog) {
-    fprintf(stderr,
-        "Uso: %s <opcion>\n\n"
-        "Opciones:\n"
-        "  1   Crear nuevo proceso (solicita PID, nombre, bloques)\n"
-        "  2   Finalizar proceso (solicita PID)\n"
-        "  3   Ejecutar demostracion automatica\n"
-        "  4   Menu interactivo (agregar, liberar, ver estado)\n"
-        "  5   Cargar y ejecutar binarios reales desde rutas\n"
-        "\n"
-        "Ejemplo: %s 3\n"
-        "Ejemplo carga real: %s 5 /bin/ls /bin/true\n"
-        "Dentro del modo 5: e /bin/sleep 5 (ruta con argumentos)\n",
-        prog, prog, prog);
-}
-
-/* ----------------------------------------------------------------
- *  Main
- * ---------------------------------------------------------------- */
-int main(int argc, char **argv) {
-    Sistema s;
-
-    if (argc < 2) {
-        uso(argv[0]);
-        return 1;
-    }
-
-    sistema_init(&s);
-
-    switch (atoi(argv[1])) {
-        case 1:
-            mostrar_estado(&s);
-            modo_crear(&s);
-            mostrar_estado(&s);
-            break;
-        case 2:
-            mostrar_estado(&s);
-            modo_liberar(&s);
-            mostrar_estado(&s);
-            break;
-        case 3:
-            modo_auto(&s);
-            break;
-        case 4:
-            modo_menu(&s);
-            break;
-        case 5:
-            modo_fork(&s, argc, argv);
-            break;
-        default:
-            uso(argv[0]);
-            sistema_destruir(&s);
-            return 1;
-    }
-
-    sistema_destruir(&s);
-    return 0;
-}
-```
-- **`modo_fork`** (modo 5) siembra `srand(time(NULL) ^ getpid())`, lanza los binarios indicados en `argv[2..]`, muestra los comandos `e <ruta> [args]`, `v <marco>`, `l`, `t`, `q` y el estado inicial. Su bucle no bloqueante llama a `reapear_hijos` y `descargar_procesos`, imprime el prompt con `fflush`, prepara `FD_ZERO`/`FD_SET` y espera 200 ms con `select`. Si no hay entrada, vuelve a empezar (así se puede medir el plazo y descargar sin intervención); si hay línea, la lee con `fgets` y atiende `e` (con argumentos), `v` (volcado), `l` (estado), `t` (terminar todos) o `q` (salir). Al salir llama a `terminar_todos`.
-- **`uso`** escribe en `stderr` las cinco opciones, un ejemplo de demo y un ejemplo de carga real con `e /bin/sleep 5` (ruta con argumentos).
-- **`main`** valida `argc`, llama a `sistema_init`, despacha con `atoi(argv[1])` a los modos 1–5 (el 5 recibe `argc` y `argv` completos), muestra la ayuda en `default`, y siempre termina con `sistema_destruir` antes de devolver `0` (o `1` en las ramas de error).
-
-### 5.24 Funciones del sistema utilizadas
-
-Lista extraída del código fuente (sin comentarios ni cadenas). Para cada función se indica requerimiento, parámetros, retorno y uso concreto.
-
-#### `atoi()`
-Convierte una cadena a entero.
-
-- Requerimiento: `<stdlib.h>`.
-- Parámetros: Un puntero a la cadena terminada en nulo..
-- Valor de retorno: `int`: el valor convertido, o `0` si no hay conversion valida..
-- Uso en el programa: Lee PID, bloques, la opcion de `main`, el numero de marco de `v` y los tokens de `dividir_comandos`..
-
-#### `strncpy()`
-Copia a lo sumo n caracteres de una cadena a otro buffer.
-
-- Requerimiento: `<string.h>`.
-- Parámetros: Destino, origen y numero maximo de caracteres..
-- Valor de retorno: `char *`: el destino. No garantiza el terminador si el origen es mas largo..
-- Uso en el programa: Copia `nombre`, `nombre_eliminado`, `p->ruta` y el nombre base, anadiendo siempre `\0` manualmente..
-
-#### `strcspn()`
-Mide el prefijo que no contiene ningun caracter del conjunto dado.
-
-- Requerimiento: `<string.h>`.
-- Parámetros: La cadena y el conjunto de caracteres a rechazar..
-- Valor de retorno: `size_t`: indice del primer caracter del conjunto..
-- Uso en el programa: Con `nombre[strcspn(nombre, "\n")] = '\0'` quita el salto de linea dejado por `fgets`..
-
-#### `strrchr()`
-Busca la ultima aparicion de un caracter en una cadena.
-
-- Requerimiento: `<string.h>`.
-- Parámetros: La cadena y el caracter buscado (`'/'`)..
-- Valor de retorno: `char *`: puntero a esa aparicion o `NULL` si no existe..
-- Uso en el programa: En `agregar_proceso_real` extrae el nombre base de la ruta (`/bin/true` -> `true`)..
-
-#### `fgets()`
-Lee como maximo una linea de un flujo.
-
-- Requerimiento: `<stdio.h>`.
-- Parámetros: Buffer destino, tamano del buffer y flujo `FILE *` (aqui `stdin`)..
-- Valor de retorno: `char *`: el buffer, o `NULL` en EOF/error..
-- Uso en el programa: Lee todas las respuestas interactivas de los modos 1, 2, 4 y 5 sin los problemas de `scanf`..
-
-#### `printf()`
-Escribe texto formateado en `stdout`.
-
-- Requerimiento: `<stdio.h>`.
-- Parámetros: Cadena de formato y argumentos variables..
-- Valor de retorno: `int`: numero de caracteres escritos, o negativo si hay error..
-- Uso en el programa: Imprime estados, tablas, lineas de carga con offsets/bytes, el volcado hex y los mensajes de descarga..
-
-#### `fprintf()`
-Escribe texto formateado en un flujo cualquiera.
-
-- Requerimiento: `<stdio.h>`.
-- Parámetros: Flujo `FILE *`, cadena de formato y argumentos..
-- Valor de retorno: `int`: numero de caracteres escritos, o negativo si hay error..
-- Uso en el programa: `uso()` escribe la ayuda en `stderr` con `fprintf(stderr, ...)`..
-
-#### `putchar()`
-Escribe un caracter en `stdout`.
-
-- Requerimiento: `<stdio.h>`.
-- Parámetros: El caracter a escribir (un `int` convertible a `unsigned char`)..
-- Valor de retorno: `int`: el caracter escrito o `EOF` si hay error..
-- Uso en el programa: En `mostrar_marco` dibuja la columna ASCII del volcado, sustituyendo los no imprimibles por `.`..
-
-#### `fflush()`
-Fuerza la escritura de los datos pendientes de un flujo.
-
-- Requerimiento: `<stdio.h>`.
-- Parámetros: El flujo `FILE *` (aqui `stdout`)..
-- Valor de retorno: `int`: `0` si tuvo exito o `EOF` si hay error..
-- Uso en el programa: Se llama tras imprimir `fork> ` para que el prompt aparezca antes del `select`..
-
-#### `perror()`
-Imprime en `stderr` un mensaje seguido de la descripcion de `errno`.
-
-- Requerimiento: `<stdio.h>`.
-- Parámetros: Cadena de contexto que identifica la operacion fallida..
-- Valor de retorno: `void`..
-- Uso en el programa: Informa de fallos de `calloc`, `open`, `pread`, `stat`, `fork`, `execv` y `select`..
-
-#### `usleep()`
-Suspende la ejecucion durante microsegundos.
-
-- Requerimiento: `<unistd.h>`.
-- Parámetros: Microsegundos a dormir (800000 o 1200000)..
-- Valor de retorno: `int`: `0` si tuvo exito o `-1` si fallo..
-- Uso en el programa: Solo se usa en `modo_auto` para pausar entre pasos de la demostracion..
-
-#### `rand()`
-Devuelve un numero pseudoaleatorio entero.
-
-- Requerimiento: `<stdlib.h>`.
-- Parámetros: Ninguno..
-- Valor de retorno: `int`: valor entre `0` y `RAND_MAX`..
-- Uso en el programa: Con el modulo del rango produce la duracion simulada de 200 a 3000 ms..
-
-#### `srand()`
-Inicializa la semilla del generador pseudoaleatorio.
-
-- Requerimiento: `<stdlib.h>`.
-- Parámetros: Un `unsigned int` con la semilla..
-- Valor de retorno: `void`..
-- Uso en el programa: `modo_fork` la siembra con `time(NULL) ^ getpid()` para variar las duraciones entre ejecuciones..
-
-#### `time()`
-Devuelve el tiempo actual de calendario en segundos.
-
-- Requerimiento: `<time.h>`.
-- Parámetros: Puntero a `time_t` donde guardar el valor, o `NULL`..
-- Valor de retorno: `time_t`: segundos desde la epoca..
-- Uso en el programa: Aporta la mitad de la semilla aleatoria del modo 5; el tiempo de medicion usa `clock_gettime`, no `time`..
-
-#### `getpid()`
-Devuelve el PID del proceso llamante.
-
-- Requerimiento: `<unistd.h>`.
-- Parámetros: Ninguno..
-- Valor de retorno: `pid_t`: identificador del proceso actual..
-- Uso en el programa: Completa la semilla de `srand` para que cada ejecucion tenga duraciones distintas..
-
-#### `fork()`
-Crea un proceso hijo copiando el actual.
-
-- Requerimiento: `<unistd.h>`.
-- Parámetros: Ninguno..
-- Valor de retorno: `pid_t`: `0` en el hijo, PID del hijo en el padre, `-1` si falla..
-- Uso en el programa: En `ejecutar_binario` separa al hijo real (que ejecuta `execv`) del padre que registra y supervisa el proceso..
-
-#### `exit()`
-Termina el proceso y vacia los buffers de `stdio`.
-
-- Requerimiento: `<stdlib.h>`.
-- Parámetros: Codigo de salida (`1` en este programa)..
-- Valor de retorno: No retorna..
-- Uso en el programa: Se usa cuando `calloc` no puede reservar el buffer fisico en `sistema_init`..
-
-#### `_exit()`
-Termina el proceso inmediatamente sin limpieza de `stdio`.
-
-- Requerimiento: `<unistd.h>`.
-- Parámetros: Codigo de salida (`127`)..
-- Valor de retorno: No retorna..
-- Uso en el programa: Lo usa el hijo si `execv` falla, evitando duplicar los buffers heredados del padre..
-
-#### `calloc()`
-Reserva y pone a cero un bloque de memoria.
-
-- Requerimiento: `<stdlib.h>`.
-- Parámetros: Numero de elementos y tamano de cada elemento (`TOTAL_FRAMES`, `PAGINA_BYTES`)..
-- Valor de retorno: `void *`: puntero al bloque, o `NULL` si falla..
-- Uso en el programa: Reserva en `sistema_init` los 256*4096 bytes (1 MiB) que simulan la memoria fisica..
-
-#### `free()`
-Devuelve al heap un bloque reservado dinamicamente.
-
-- Requerimiento: `<stdlib.h>`.
-- Parámetros: Puntero devuelto por `calloc`..
-- Valor de retorno: `void`..
-- Uso en el programa: `sistema_destruir` libera `s->memoria` al terminar `main` y lo deja en `NULL`..
-
-#### `memset()`
-Rellena un area de memoria con un byte concreto.
-
-- Requerimiento: `<string.h>`.
-- Parámetros: Destino, byte de relleno y cantidad de bytes..
-- Valor de retorno: `void *`: el destino..
-- Uso en el programa: Limpia el buffer entero en `sistema_limpiar`, un marco en `liberar_proceso` y el resto del marco tras `pread` en `cargar_bloque_desde_archivo`..
-
-#### `open()`
-Abre un archivo y devuelve un descriptor.
-
-- Requerimiento: `<fcntl.h>`.
-- Parámetros: Ruta y banderas (`O_RDONLY`)..
-- Valor de retorno: `int`: descriptor, o `-1` si falla..
-- Uso en el programa: `cargar_bloque_desde_archivo` abre el binario en solo lectura antes de copiar cada bloque..
-
-#### `pread()`
-Lee desde un descriptor en un offset absoluto sin mover el cursor.
-
-- Requerimiento: `<unistd.h>`.
-- Parámetros: Descriptor, buffer destino, cantidad de bytes y `off_t` de origen..
-- Valor de retorno: `ssize_t`: bytes leidos, `0` en fin de archivo, `-1` si hay error..
-- Uso en el programa: Copia exactamente 4096 bytes de cada bloque del archivo a `memoria + marco*4096`; es la carga fisica real del modo 5..
-
-#### `close()`
-Cierra un descriptor de archivo.
-
-- Requerimiento: `<unistd.h>`.
-- Parámetros: Descriptor devuelto por `open`..
-- Valor de retorno: `int`: `0` si tuvo exito o `-1` si fallo..
-- Uso en el programa: Se invoca nada mas terminar cada `pread`, de modo que no queden descriptores abiertos..
-
-#### `clock_gettime()`
-Lee un reloj del sistema con resolucion de nanosegundos.
-
-- Requerimiento: `<time.h>`.
-- Parámetros: Identificador del reloj (`CLOCK_MONOTONIC`) y puntero a `struct timespec`..
-- Valor de retorno: `int`: `0` si tuvo exito o `-1` si fallo..
-- Uso en el programa: `ahora_segundos` lo usa para medir el instante de inicio, la duracion real hasta `waitpid` y el plazo total del proceso..
-
-#### `stat()`
-Obtiene metadatos de un archivo.
-
-- Requerimiento: `<sys/stat.h>`.
-- Parámetros: Ruta y puntero a `struct stat`..
-- Valor de retorno: `int`: `0` si tuvo exito o `-1` si fallo..
-- Uso en el programa: `es_ejecutable` comprueba el tipo y `ejecutar_binario` usa `st_size` para calcular los bloques..
-
-#### `S_ISREG()`
-Macro que comprueba si el modo de un `stat` corresponde a archivo regular.
-
-- Requerimiento: `<sys/stat.h>`.
-- Parámetros: El campo `st_mode` de `struct stat`..
-- Valor de retorno: `int`: distinto de cero si es archivo regular..
-- Uso en el programa: Evita aceptar directorios, dispositivos o enlaces como binarios en `es_ejecutable`..
-
-#### `access()`
-Comprueba permisos de acceso a una ruta.
-
-- Requerimiento: `<unistd.h>`.
-- Parámetros: Ruta y modo de acceso (`X_OK`)..
-- Valor de retorno: `int`: `0` si el permiso se concede o `-1` si no..
-- Uso en el programa: Confirma que el usuario pueda ejecutar el binario antes de abrirlo y lanzarlo..
-
-#### `kill()`
-Envia una señal a un proceso.
-
-- Requerimiento: `<signal.h>`.
-- Parámetros: PID destino y señal (`SIGTERM`)..
-- Valor de retorno: `int`: `0` si tuvo exito o `-1` si fallo..
-- Uso en el programa: Termina al hijo si no se pudo registrar y a todos los hijos vivos en `terminar_todos`..
-
-#### `waitpid()`
-Recolecta el estado de un hijo terminado.
-
-- Requerimiento: `<sys/wait.h>`.
-- Parámetros: PID (`-1` cualquiera), puntero al estado y opciones (`WNOHANG` o `0`)..
-- Valor de retorno: `pid_t`: PID recolectado, `0` con `WNOHANG` si ninguno termino, `-1` si hay error..
-- Uso en el programa: `reapear_hijos` sondea sin bloquear y anota el tiempo real; `terminar_todos` espera de forma bloqueante..
-
-#### `select()`
-Espera a que descriptores esten listos, con tiempo limite.
-
-- Requerimiento: `<sys/select.h>`.
-- Parámetros: Maximo descriptor + 1, conjuntos de lectura/escritura/error y `struct timeval`..
-- Valor de retorno: `int`: descriptores listos, `0` si expiro el plazo, `-1` si hay error..
-- Uso en el programa: Con 200 ms permite atender comandos y, entre tanto, recolectar y descargar procesos..
-
-#### `FD_ZERO()`
-Macro que inicializa un conjunto de descriptores vacio.
-
-- Requerimiento: `<sys/select.h>`.
-- Parámetros: Un `fd_set *`..
-- Valor de retorno: `void` (macro)..
-- Uso en el programa: Prepara `rfds` en cada iteracion del bucle de `modo_fork`..
+### 5.1 Cabeceras e includes (líneas 1–22)
+
+Las líneas 1–6 definen `_POSIX_C_SOURCE 200809L` y `_DEFAULT_SOURCE 1` para disponer de `pread`, `select`, `sigaction`, `strtok_r` y `usleep`. Las líneas 8–22 incluyen E/S, asignación de memoria, cadenas, recorrido de directorios (`dirent.h`), llamadas al sistema, señales, descriptores, `select`, información de archivos, procesos hijos, reloj monotónico y `<elf.h>` para `EI_NIDENT`, `ELFMAG0..3` y `Elf64_Ehdr`.
+
+### 5.2 Constantes (líneas 23–45)
+
+| Constante | Línea | Significado |
+|---|---|---|
+| `TOTAL_FRAMES` | 23 | 256 marcos de página |
+| `MAX_PROCESOS` | 24 | 26 ranuras (`A`–`Z`) |
+| `MAX_NOMBRE` | 25 | 30 bytes para el nombre |
+| `MAX_RUTA` | 26 | 256 bytes para la ruta |
+| `MAX_ARGS` | 27 | 16 argumentos |
+| `MAX_NOMBRE_CMD` | 28 | 128 bytes para el nombre del catálogo |
+| `MAX_RUTA_CMD` | 29 | 512 bytes para la ruta del catálogo |
+| `MAX_CATALOGO` | 30 | hasta 4096 ejecutables indexados |
+| `PAGINA_BYTES` | 31 | 4096 bytes por marco/página |
+| `COLUMNAS_MAPA` | 32 | 16 columnas del mapa (cuadrícula 16×16) |
+| `DURACION_TICK` | 34–36 | 10 s por defecto, redefine con `-DDURACION_TICK=1` |
+| `TICK_MIN`, `TICK_MAX` | 37–38 | vida aleatoria entre 10 y 24 ticks |
+| `RESET`, `ROJO`, `VERDE`, `AMARILLO`, `GRIS` | 40–44 | códigos ANSI para la visualización |
+
+### 5.3 Estado global y tipos de datos (líneas 46–97)
+
+- **Líneas 47–48:** `terminar_simulacion` (`volatile sig_atomic_t`) y `tick_global`. La bandera es el único estado modificado desde el manejador de señales.
+- **`EntradaPagina` (líneas 51–55):** nodo `{int num_pagina; int num_marco; struct EntradaPagina *siguiente;}`. Es la tabla de páginas enlazada de cada proceso: traduce una página virtual al marco físico donde fue copiada.
+- **`Proceso` (líneas 57–72):** PID, nombre, bloques totales/cargados, ruta, etiqueta, tamaño en bytes, `tabla_paginas`, `inicio_seg`, `tiempo_real`, `terminado`, `ticks_iniciales`, `ticks_restantes` y `activo`. Los campos de ticks alimentan el reloj y la barra de progreso; `ruta` se imprime como `ls -> /usr/bin/ls`.
+- **`Sistema` (líneas 74–83):** `marcos[TOTAL_FRAMES]` (`-1` = libre, si no PID), `memoria` (buffer físico real), `offset[]` y `bytes[]` por marco, `pagina_virtual[]`, `etiqueta[]`, las 26 ranuras de `Proceso` y `num_procesos`.
+- **`EntradaCatalogo` (líneas 86–89) y `Catalogo` (líneas 91–95):** pares `nombre -> ruta` y contadores `total`/`directorios`. La variable global `catalogo` (línea 97) se rellena una sola vez al entrar al modo 5.
+- **Líneas 100–101:** declaraciones adelantadas de `cargar_pendientes` y `liberar_slot`, necesarias porque `sistema_limpiar` y `liberar_proceso` las invocan antes de su definición.
+
+### 5.4 Funciones propias (47, en orden de aparición)
+
+#### `manejador_sigint()`
+
+**Líneas 107–110.** Propósito: atender `SIGINT` sin llamar a funciones inseguras desde el contexto de señal.
+- **Parámetros:** `int sig`; se descarta con `(void)sig`.
+- **Retorno:** `void`.
+- **Papel concreto:** pone `terminar_simulacion = 1`. Como no se instala `SA_RESTART`, `select` se interrumpe y el bucle de `modo_fork` entra en su salida limpia.
+
+#### `configurar_senales()`
+
+**Líneas 112–124.** Propósito: instalar el manejador de `SIGINT` con `sigaction`.
+- **Parámetros:** ninguno.
+- **Retorno:** `void`; `exit(1)` si `sigaction` falla.
+- **Papel concreto:** rellena `struct sigaction` con `memset`, asigna `sa_handler = manejador_sigint`, vacía la máscara con `sigemptyset` y deja `sa_flags = 0` para interrumpir `select` de inmediato.
+
+#### `catalogo_tiene()`
+
+**Líneas 127–135.** Propósito: comprobar si un nombre ya está indexado, conservando el primer `match` en orden de `$PATH`.
+- **Parámetros:** `const Catalogo *cat`, `const char *nombre`.
+- **Retorno:** `int`, `1` si ya existe, `0` si no.
+- **Papel concreto:** recorre `cat->entradas[0..total)` con `strcmp`; `inicializar_catalogo` lo llama antes de aceptar cada `d_name`, de modo que la primera ruta encontrada en `$PATH` gana y las posteriores se descartan.
+
+#### `archivo_es_elf()`
+
+**Líneas 138–151.** Propósito: leer los 4 bytes mágicos para no indexar scripts como ejecutables ELF.
+- **Parámetros:** `const char *ruta`, ruta completa al archivo candidato.
+- **Retorno:** `int`, `1` si `ident[0..3]` coincide con `ELFMAG0..ELFMAG3`; `0` si falla `open`/`read` o la magia.
+- **Papel concreto:** abre con `open(O_RDONLY)`, lee 4 bytes con `read`, cierra con `close` y es el tercer filtro del catálogo junto con `S_ISREG` y `access(X_OK)`.
+
+#### `inicializar_catalogo()`
+
+**Líneas 154–206.** Propósito: construir el catálogo automático de ejecutables ELF de los directorios de `$PATH`.
+- **Parámetros:** `Catalogo *cat`, catálogo global a rellenar (`total` y `directorios` se ponen a cero).
+- **Retorno:** `void`; imprime `[+] Catalogo: N ejecutables ELF en M directorios de $PATH`.
+- **Papel concreto:** lee `getenv("PATH")` (respaldo `/bin:/usr/bin`), lo copia en `copia_path[4096]` y lo separa con `strtok_r(..., ":", &saveptr)`. Por cada directorio usa `opendir`/`readdir`, omite `.` y `..`, descarta duplicados con `catalogo_tiene`, exige `S_ISREG`, `access(ruta, X_OK)` y magia ELF, y guarda `nombre -> ruta` con `snprintf` hasta `MAX_CATALOGO`. Cierra con `closedir`. En la corrida real: 2563 ejecutables en 22 directorios.
+
+#### `resolver_comando()`
+
+**Líneas 209–217.** Propósito: resolver un nombre suelto a la primera ruta completa del catálogo.
+- **Parámetros:** `const Catalogo *cat`, `const char *nombre`.
+- **Retorno:** `const char *` con la ruta del primer `strcmp` igual, o `NULL`.
+- **Papel concreto:** convierte `ls` en `/usr/bin/ls`; `lanzar_token` la usa antes de `ejecutar_binario`.
+
+#### `listar_coincidencias()`
+
+**Líneas 220–233.** Propósito: mostrar todas las rutas del catálogo para un nombre y su conteo.
+- **Parámetros:** `const Catalogo *cat`, `const char *nombre`.
+- **Retorno:** `void`; imprime `[!] No encontrado en $PATH: ...` o `  N ruta(s) encontrada(s).`
+- **Papel concreto:** implementa `bin <nombre>` en `modo_fork`. Como el catálogo conserva solo el primer `match`, `bin ls` muestra una sola ruta: `/usr/bin/ls`.
+
+#### `es_builtin()`
+
+**Líneas 236–249.** Propósito: reconocer comandos internos del shell sin archivo ejecutable en disco.
+- **Parámetros:** `const char *nombre`, token tecleado.
+- **Retorno:** `int`, `1` si está en la lista, `0` en caso contrario.
+- **Papel concreto:** compara contra `cd`, `alias`, `export`, `source`, `history`, `jobs`, `fg`, `bg`, `wait`, `read`, `set`, `shift`, `trap`, `umask`, `unset`, `times`, `exit` y `salir`; evita buscar `cd` en el catálogo y produce el aviso `[!] 'cd' es un comando interno del shell, no tiene ejecutable en disco.`
+
+#### `sistema_init()`
+
+**Líneas 251–276.** Propósito: inicializar el simulador y reservar la memoria física.
+- **Parámetros:** `Sistema *s`.
+- **Retorno:** `void`; `exit(1)` si `calloc` falla.
+- **Papel concreto:** marcos en `-1`, `offset`/`bytes` en cero, `pagina_virtual` en `-1`, `etiqueta` en `'.'`; 26 ranuras con etiqueta `'A' + i`, `tabla_paginas = NULL` y ruta vacía; `num_procesos = 0`, `calloc(256, 4096)` = 1 MiB, `tick_global = 0` y bandera a cero.
+
+#### `sistema_limpiar()`
+
+**Líneas 278–292.** Propósito: reiniciar marcos y procesos conservando el buffer ya reservado.
+- **Parámetros:** `Sistema *s`.
+- **Retorno:** `void`.
+- **Papel concreto:** invoca `liberar_slot` para las 26 ranuras (lo que destruye las tablas de páginas), restaura los metadatos de los 256 marcos y hace `memset` de todo el buffer a cero.
+
+#### `sistema_destruir()`
+
+**Líneas 294–297.** Propósito: liberar el buffer físico al terminar.
+- **Parámetros:** `Sistema *s`.
+- **Retorno:** `void`.
+- **Papel concreto:** `free(s->memoria)` y `s->memoria = NULL`; lo llama `main` tanto en la salida normal como en la opción inválida.
+
+#### `contar_marcos_libres()`
+
+**Líneas 300–309.** Propósito: contar marcos disponibles antes de aceptar un binario.
+- **Parámetros:** `const Sistema *s`.
+- **Retorno:** `int`, cantidad de marcos con valor `-1`.
+- **Papel concreto:** es la condición de la carga atómica en `ejecutar_binario`: si `paginas > contar_marcos_libres(s)` se rechaza sin `fork`.
+
+#### `buscar_marco_libre()`
+
+**Líneas 315–322.** Propósito: localizar el primer marco libre (*first-fit*).
+- **Parámetros:** `const Sistema *s`.
+- **Retorno:** `int`, índice del marco libre o `-1`.
+- **Papel concreto:** utilizado por procesos simulados, recarga de pendientes y carga del ELF real.
+
+#### `insertar_entrada_pagina()`
+
+**Líneas 324–346.** Propósito: añadir una entrada página virtual → marco a la tabla de páginas del proceso.
+- **Parámetros:** `Sistema *s`, `int idx`, `int pagina`, `int marco`.
+- **Retorno:** `int`, `0` al insertar, `-1` si falla `malloc`.
+- **Papel concreto:** recorre la lista hasta el final, reserva el nodo, y al aceptar el marco escribe `marcos[marco] = p->pid`, `pagina_virtual[marco] = pagina` y `etiqueta[marco] = p->etiqueta`, además de incrementar `bloques_cargados`.
+
+#### `liberar_tabla_paginas()`
+
+**Líneas 348–369.** Propósito: destruir la tabla de páginas de un proceso y devolver sus marcos.
+- **Parámetros:** `Sistema *s`, `int idx`.
+- **Retorno:** `void`.
+- **Papel concreto:** por cada entrada, pone a cero los 4096 bytes del marco, restaura `-1`/`0`/`'.'` en los metadatos, hace `free` del nodo y al final deja `tabla_paginas = NULL` y `bloques_cargados = 0`. Es la pieza clave de la limpieza sin fugas.
+
+#### `asignar_marco_simulado()`
+
+**Líneas 372–380.** Propósito: asignar un marco a un proceso simulado sin archivo que copiar.
+- **Parámetros:** `Sistema *s`, `int idx`.
+- **Retorno:** `int`, `0` si se asignó, `-1` si no hay marco o falla la inserción.
+- **Papel concreto:** toma el primer marco libre, lo pone a cero e inserta la entrada de página con número igual a `bloques_cargados`.
+
+#### `asignar_memoria()`
+
+**Líneas 383–395.** Propósito: aplicar *first-fit* a los procesos simulados de los modos 1–4.
+- **Parámetros:** `Sistema *s`.
+- **Retorno:** `void`; modifica `marcos` y `bloques_cargados`.
+- **Papel concreto:** recorre las 26 ranuras, omite las que tienen ruta real (`ruta[0] != '\0'`) y completa sus bloques llamando a `asignar_marco_simulado` hasta agotar la memoria.
+
+#### `buscar_proceso()`
+
+**Líneas 398–405.** Propósito: buscar la ranura de un PID activo.
+- **Parámetros:** `const Sistema *s`, `int pid`.
+- **Retorno:** `int`, índice de la ranura o `-1`.
+- **Papel concreto:** valida PID duplicado, localiza el proceso a liberar, identifica al hijo al registrar y permite anotar su tiempo al reapearlo.
+
+#### `buscar_slot_libre()`
+
+**Líneas 408–415.** Propósito: buscar una ranura libre entre las 26.
+- **Parámetros:** `const Sistema *s`.
+- **Retorno:** `int`, índice de la primera ranura inactiva o `-1`.
+- **Papel concreto:** complementa la carga atómica: aunque haya marcos, sin ranura libre no se lanza el hijo.
+
+#### `barra_progreso()`
+
+**Líneas 421–431.** Propósito: construir la barra visual de ticks restantes.
+- **Parámetros:** `int restantes`, `int iniciales`, `char *buf`, `size_t tam`.
+- **Retorno:** `void`, escribe una cadena terminada en NUL.
+- **Papel concreto:** genera 20 caracteres, `'#'` en proporción a `restantes / iniciales` y `'-'` para el resto, por ejemplo `[##################--]`.
+
+#### `imprimir_mapa_memoria()`
+
+**Líneas 434–473.** Propósito: dibujar el mapa 16×16 de los 256 marcos y la vida restante de los procesos.
+- **Parámetros:** `const Sistema *s`.
+- **Retorno:** `void`.
+- **Papel concreto:** imprime `TICK #`, marcos ocupados y porcentaje, la cuadrícula con la etiqueta de cada marco y una línea por proceso con PID, páginas, barra, ticks, tiempo real, nombre y ruta; si no hay procesos, indica `(Ningun proceso activo ...)`.
+
+#### `mostrar_estado()`
+
+**Líneas 476–513.** Propósito: mostrar la vista clásica de los modos 1–4.
+- **Parámetros:** `const Sistema *s`.
+- **Retorno:** `void`.
+- **Papel concreto:** lista los 256 marcos con colores ANSI y una tabla `Slot | Etq | Nombre | Bloques | Cargados | Estado` con los estados EN MEMORIA, PARCIALMENTE CARGADO y EN ESPERA (SWAP).
+
+#### `mostrar_marco()`
+
+**Líneas 516–541.** Propósito: volcar hexadecimalmente los primeros 64 bytes de un marco ocupado.
+- **Parámetros:** `const Sistema *s`, `int marco`.
+- **Retorno:** `void`.
+- **Papel concreto:** valida rango y ocupación; muestra PID, etiqueta, página virtual, offset y bytes, y cuatro filas de 16 bytes con ASCII (`putchar`), permitiendo verificar la cabecera `.ELF`.
+
+#### `agregar_proceso()`
+
+**Líneas 547–577.** Propósito: registrar un proceso simulado en una ranura libre.
+- **Parámetros:** `Sistema *s`, `int pid`, `const char *nombre`, `int bloques`.
+- **Retorno:** `int`, `0` correcto, `-1` cola llena, `-2` PID duplicado, `-3` bloques inválidos.
+- **Papel concreto:** inicializa campos, fija la vida en `TICK_MIN`, incrementa `num_procesos` y llama a `asignar_memoria`.
+
+#### `liberar_slot()`
+
+**Líneas 579–597.** Propósito: liberar una ranura junto con sus páginas y marcos.
+- **Parámetros:** `Sistema *s`, `int idx`.
+- **Retorno:** `void`.
+- **Papel concreto:** llama a `liberar_tabla_paginas`, imprime `termino: N marcos liberados`, restaura `pid = -1`, etiqueta `'A' + idx`, `ticks_restantes = 0` y decrementa `num_procesos`.
+
+#### `liberar_proceso()`
+
+**Líneas 599–613.** Propósito: finalizar un proceso por PID y reasignar la memoria.
+- **Parámetros:** `Sistema *s`, `int pid`.
+- **Retorno:** `int`, `0` si se liberó, `-1` si el PID no existe.
+- **Papel concreto:** invoca `liberar_slot`, vuelve a `asignar_memoria` y recarga con `cargar_pendientes` las páginas que aún faltan a los procesos reales activos.
+
+#### `modo_crear()`
+
+**Líneas 615–671.** Propósito: modo 1, creación interactiva de procesos simulados.
+- **Parámetros:** `Sistema *s`.
+- **Retorno:** `void`.
+- **Papel concreto:** pide PID, nombre y bloques con `fgets`/`atoi`, valida duplicados y límites, llama a `agregar_proceso`, muestra el estado y repite mientras la respuesta sea `s`/`S`.
+
+#### `modo_liberar()`
+
+**Líneas 673–689.** Propósito: modo 2, finalización interactiva.
+- **Parámetros:** `Sistema *s`.
+- **Retorno:** `void`.
+- **Papel concreto:** verifica que existan procesos, solicita el PID y delega en `liberar_proceso`.
+
+#### `menu_mostrar_opciones()`
+
+**Líneas 691–697.** Propósito: imprimir las cuatro opciones del menú.
+- **Parámetros:** ninguno.
+- **Retorno:** `void`.
+- **Papel concreto:** escribe en `stdout` las opciones 1–4 y el prompt `Seleccione: `; lo usa `modo_menu` en cada vuelta.
+
+#### `modo_menu()`
+
+**Líneas 699–764.** Propósito: modo 4, menú interactivo de las operaciones clásicas.
+- **Parámetros:** `Sistema *s`.
+- **Retorno:** `void`.
+- **Papel concreto:** bucle con `mostrar_estado` y `menu_mostrar_opciones`; opción 1 crea, 2 libera, 3 solo muestra y 4 termina; todas las lecturas van por `fgets` + `atoi`.
+
+#### `modo_auto()`
+
+**Líneas 766–814.** Propósito: modo 3, demostración automática del ciclo de vida.
+- **Parámetros:** `Sistema *s`.
+- **Retorno:** `void`.
+- **Papel concreto:** crea seis procesos, libera `editor` y `terminal`, intenta un proceso `gigante` de 15 bloques, muestra el estado entre pausas de `usleep` y libera todos al final.
+
+#### `ahora_segundos()`
+
+**Líneas 820–826.** Propósito: obtener el instante del reloj monotónico en segundos.
+- **Parámetros:** ninguno.
+- **Retorno:** `double`, segundos o `0.0` si falla `clock_gettime`.
+- **Papel concreto:** sella `inicio_seg` al registrar el hijo y calcula `tiempo_real` al reapearlo.
+
+#### `duracion_aleatoria()`
+
+**Líneas 828–830.** Propósito: elegir la vida del proceso real entre 10 y 24 ticks.
+- **Parámetros:** ninguno.
+- **Retorno:** `unsigned int`, valor en `[TICK_MIN, TICK_MAX]`.
+- **Papel concreto:** calcula `TICK_MIN + rand() % (TICK_MAX - TICK_MIN + 1)` y alimenta `ticks_iniciales`/`ticks_restantes`.
+
+#### `es_ejecutable()`
+
+**Líneas 832–840.** Propósito: comprobar que la ruta sea un archivo regular ejecutable.
+- **Parámetros:** `const char *ruta`.
+- **Retorno:** `int`, `1` si es ejecutable, `0` en caso contrario.
+- **Papel concreto:** combina `stat`, `S_ISREG` y `access(X_OK)` antes de abrir o ejecutar.
+
+#### `validar_elf()`
+
+**Líneas 843–881.** Propósito: validar la cabecera ELF y devolver el descriptor abierto.
+- **Parámetros:** `const char *ruta`, `size_t *tamano` (salida).
+- **Retorno:** `int`, fd en lectura o `-1` cerrando el descriptor ante cualquier fallo.
+- **Papel concreto:** `open(O_RDONLY)`, `fstat`, exige `st_size >= sizeof(Elf64_Ehdr)`, lee `EI_NIDENT` bytes con `read`, compara `ELFMAG0..3`, rebobina con `lseek(0, SEEK_SET)` y escribe `*tamano = st.st_size`. Es la primera barrera de la carga atómica.
+
+#### `cargar_pagina()`
+
+**Líneas 884–901.** Propósito: copiar una página del ELF al marco y registrar su entrada.
+- **Parámetros:** `Sistema *s`, `int idx`, `int fd`, `int pagina`, `int marco`.
+- **Retorno:** `int`, `0` si copia, `-1` si falla `pread` o la inserción.
+- **Papel concreto:** `pread` de 4096 bytes en `pagina * PAGINA_BYTES`, relleno a cero del resto, guarda `offset`/`bytes`, llama a `insertar_entrada_pagina` e imprime `[+] marco ... <- nombre pagina ... offset ... bytes`.
+
+#### `cargar_pendientes()`
+
+**Líneas 904–923.** Propósito: cargar las páginas que aún faltan de un proceso real.
+- **Parámetros:** `Sistema *s`, `int idx`.
+- **Retorno:** `int`, páginas cargadas o `-1` si no se puede abrir la ruta.
+- **Papel concreto:** vuelve a abrir `p->ruta` y, mientras falten bloques, busca un marco libre y delega en `cargar_pagina`; cierra el fd al terminar. Se usa al liberar otro proceso.
+
+#### `agregar_proceso_real()`
+
+**Líneas 926–963.** Propósito: registrar al hijo real y copiar todas sus páginas desde el fd validado.
+- **Parámetros:** `Sistema *s`, `const char *ruta`, `int pid`, `int paginas`, `size_t tamano`, `int fd`, `int ticks`.
+- **Retorno:** `int`, `0` al registrar, `-1` si no hay ranura.
+- **Papel concreto:** extrae el nombre base con `strrchr`, guarda ruta y tamaño, activa la ranura con los ticks aleatorios y copia cada página en un marco con `cargar_pagina`.
+
+#### `dividir_comandos()`
+
+**Líneas 966–983.** Propósito: dividir una línea en tokens por espacios o tabuladores.
+- **Parámetros:** `char *linea` (modificable), `char **argv`, `int max`.
+- **Retorno:** `int`, número de tokens.
+- **Papel concreto:** sustituye separadores por NUL, respeta `max - 1` y termina `argv` con `NULL`; permite introducir varios nombres o rutas, o `e <ruta|nombre> [argumentos...]`, en una sola línea.
+
+#### `ejecutar_binario()`
+
+**Líneas 986–1057.** Propósito: validar, reservar memoria y lanzar un binario ELF real con `fork` + `execv`.
+- **Parámetros:** `Sistema *s`, `int argc`, `char **argv`, `int start`.
+- **Retorno:** `int`, `0` si se lanzó y registró, `-1` ante cualquier error.
+- **Papel concreto:** llama a `es_ejecutable` y `validar_elf`, calcula `paginas = ceil(tamano / 4096)`, comprueba marcos libres y ranura (**carga atómica: sin recursos no hay `fork`**), prepara `args`, obtiene `ticks`, hace `fork`; el hijo ejecuta `execv` y `_exit(127)`, y el padre registra con `agregar_proceso_real` antes de imprimir `[+] Proceso [A] (PID ...) cargado`.
+
+#### `reapear_hijos()`
+
+**Líneas 1060–1073.** Propósito: recolectar hijos terminados sin bloquear y anotar su tiempo real.
+- **Parámetros:** `Sistema *s`.
+- **Retorno:** `int`, `1` si hubo cambios, `0` si no.
+- **Papel concreto:** bucle `waitpid(-1, &estado, WNOHANG)`; para PIDs conocidos marca `terminado = 1` y calcula `tiempo_real = ahora_segundos() - inicio_seg`.
+
+#### `procesar_tick()`
+
+**Líneas 1076–1096.** Propósito: avanzar el reloj global un tick y descontar la vida de los procesos.
+- **Parámetros:** `Sistema *s`.
+- **Retorno:** `void`.
+- **Papel concreto:** incrementa `tick_global`, imprime `[RELOJ] Tick #N completado (DURACION_TICK segundos transcurridos)`, decrementa `ticks_restantes` de cada ranura activa y, al llegar a cero, envía `SIGTERM`, hace `waitpid` si el hijo sigue vivo y llama a `liberar_slot`.
+
+#### `terminar_todos()`
+
+**Líneas 1099–1110.** Propósito: terminar todos los hijos reales y limpiar tablas y marcos.
+- **Parámetros:** `Sistema *s`.
+- **Retorno:** `void`.
+- **Papel concreto:** para cada ranura activa con `pid > 0` envía `SIGTERM` y espera con `waitpid`; después invoca `sistema_limpiar` e imprime `[OK] Procesos terminados, tablas de paginas y marcos liberados.`
+
+#### `lanzar_token()`
+
+**Líneas 1113–1132.** Propósito: resolver y lanzar un token del modo 5, por nombre desde `$PATH` o por ruta directa.
+- **Parámetros:** `Sistema *s`, `const char *token` (nombre o ruta).
+- **Retorno:** `void`; no lanza nada si es builtin o si el nombre no se resuelve.
+- **Papel concreto:** si `strchr(token, '/') == NULL` descarta builtins con `es_builtin` y usa `resolver_comando` (avisando `[!] No encontrado en $PATH: ...` si falta); si contiene `/` lo usa directamente. Prepara `args[0] = ruta`, `args[1] = NULL` y llama a `ejecutar_binario(s, 1, args, 0)`. Por aquí pasan `ls`, `cd`, `noexiste`, `e /bin/sleep 5` y las rutas absolutas.
+
+#### `modo_fork()`
+
+**Líneas 1134–1236.** Propósito: modo 5, carga real con interfaz no bloqueante y reloj de ticks.
+- **Parámetros:** `Sistema *s`, `int argc`, `char **argv` (rutas iniciales).
+- **Retorno:** `void`.
+- **Papel concreto:** instala señales con `configurar_senales`, siembra `srand(time(NULL) ^ getpid())`, carga las rutas iniciales, dibuja el mapa y entra en `select(STDIN_FILENO + 1, ..., DURACION_TICK)`: timeout → `procesar_tick` + `imprimir_mapa_memoria`; entrada → comandos `e`, `v`, `l`/`mapa`, `t`, `q`/`salir`/`exit` o rutas directas; al salir, `terminar_todos` y el mensaje final `Saliendo del modo fork...`.
+
+#### `uso()`
+
+**Líneas 1238–1251.** Propósito: imprimir la ayuda en `stderr`.
+- **Parámetros:** `const char *prog`.
+- **Retorno:** `void`.
+- **Papel concreto:** documenta las opciones 1–5, el ejemplo con dos binarios y los comandos internos del modo 5, indicando el valor actual de `DURACION_TICK`.
+
+#### `main()`
+
+**Líneas 1253–1291.** Propósito: punto de entrada y despacho de modos.
+- **Parámetros:** `int argc`, `char **argv` (`argv[1]` es la opción).
+- **Retorno:** `int`, `0` en salida normal, `1` si faltan argumentos o la opción no existe.
+- **Papel concreto:** sin argumentos imprime `uso` y devuelve `1`; con argumentos llama a `sistema_init`, conmuta sobre `atoi(argv[1])` (1 crear, 2 liberar, 3 auto, 4 menú, 5 fork), muestra `uso` en el caso por defecto y siempre finaliza con `sistema_destruir`.
+
+### 5.5 Tabla de páginas, marcos y asignación (líneas 300–431)
+
+Cada proceso posee su propia `tabla_paginas`, una lista enlazada de `EntradaPagina` (líneas 51–55). `insertar_entrada_pagina` (324–346) agrega la tupla `(página virtual, marco)` y actualiza los metadatos globales del marco: `marcos[marco]` con el PID, `pagina_virtual[marco]` y `etiqueta[marco]` con la letra del dueño. `liberar_tabla_paginas` (348–369) recorre la lista en sentido inverso lógico: limpia cada marco, libera el nodo y deja `bloques_cargados = 0`.
+
+La asignación es *first-fit*: `buscar_marco_libre` (315–322) devuelve el primer índice con `-1`, y `asignar_memoria` (383–395) lo usa para completar los bloques de los procesos simulados, omitiendo los procesos reales (que se cargan con `pread`). `contar_marcos_libres` (300–309) es la vista agregada que hace posible la carga atómica, y `buscar_slot_libre` (408–415) limita el número de procesos a 26, con etiquetas `'A'`..`'Z'`.
+
+### 5.6 Validación ELF y carga atómica (líneas 832–963 y 986–1057)
+
+`es_ejecutable` (832–840) exige archivo regular y permiso `X_OK`. `validar_elf` (843–881) abre con `O_RDONLY`, comprueba el tamaño mínimo de `Elf64_Ehdr`, lee `EI_NIDENT` bytes, verifica la magia `ELFMAG` (`7f 45 4c 46`) y rebobina el descriptor para que `pread` pueda leer desde el offset cero.
+
+La carga es **atómica** en `ejecutar_binario` (986–1057): se calculan las páginas necesarias y se comparan con `contar_marcos_libres`; además se exige una ranura libre. Solo después de ambas comprobaciones se llama a `fork()`. El hijo cierra el descriptor, ejecuta `execv(ruta, args)` y, si falla, imprime `perror` y `_exit(127)`. El padre registra el proceso con `agregar_proceso_real` (926–963) y copia **todas** las páginas con `cargar_pagina` (884–901) antes de imprimir `[+] Proceso [A] ...`. Si el registro falla, el hijo se termina con `SIGTERM` y se espera con `waitpid`; nunca queda memoria a medias.
+
+### 5.7 Reloj de ticks, señales y limpieza (líneas 107–124 y 1076–1110)
+
+`configurar_senales` (112–124) instala `manejador_sigint` (107–110) con `sigaction` y sin `SA_RESTART`. El manejador solo escribe la bandera `volatile sig_atomic_t terminar_simulacion` (línea 47); `select` devuelve `EINTR`, y `modo_fork` (1134–1236) rompe el bucle y llama a `terminar_todos` (1099–1110). El EOF de `fgets` marca la misma bandera, por lo que `Ctrl+D` y `Ctrl+C` siguen el mismo camino de salida.
+
+Cada vencimiento de `select` (`tv_sec = DURACION_TICK`) ejecuta `procesar_tick` (1076–1096): incrementa `tick_global`, imprime `[RELOJ] Tick #N completado ...`, decrementa `ticks_restantes` de cada ranura activa y libera las que llegan a cero. Las vidas se eligen en `duracion_aleatoria` (828–830) entre 10 y 24 ticks. `barra_progreso` (421–431) e `imprimir_mapa_memoria` (434–473) traducen esos contadores a la barra `[#---]` y al porcentaje de ocupación. `terminar_todos` mata y espera a los hijos reales, y `sistema_limpiar` (278–292) devuelve marcos y tablas a su estado inicial; `sistema_destruir` (294–297) libera el buffer al salir de `main`.
+
+### 5.8 Funciones del sistema (53 entre funciones, macros y tipos)
+
+#### `DIR`
+
+
+- **Cabecera:** `<dirent.h>`.
+- **Propósito:** tipo opaco que representa un flujo de directorio abierto.
+- **Parámetros:** tipo, sin parametros propios.
+- **Retorno:** no aplica; `opendir` devuelve `DIR *`.
+- **Uso:** `DIR *dir = opendir(directorio)` en `inicializar_catalogo`, comprobado contra `NULL` y cerrado con `closedir`.
+
+#### `ELFMAG`
+
+
+- **Cabecera:** `<elf.h>` (macros `ELFMAG0`, `ELFMAG1`, `ELFMAG2`, `ELFMAG3` y `EI_NIDENT`).
+- **Propósito:** constantes de la magia ELF (`7f 45 4c 46`) para identificar binarios.
+- **Parámetros:** macros sin parametros; se comparan con `ident[0..3]` y `ident[EI_MAG0..EI_MAG3]`.
+- **Retorno:** no aplica.
+- **Uso:** `archivo_es_elf` compara los 4 bytes leidos y `validar_elf` comprueba la cabecera completa antes de `pread`.
 
 #### `FD_SET()`
-Macro que anade un descriptor al conjunto.
 
-- Requerimiento: `<sys/select.h>`.
-- Parámetros: Descriptor (`STDIN_FILENO`) y `fd_set *`..
-- Valor de retorno: `void` (macro)..
-- Uso en el programa: Anade la entrada estandar para que `select` avise cuando el usuario escriba un comando..
+- **Cabecera:** `<sys/select.h>`.
+- **Propósito:** añadir un descriptor al conjunto vigilado por `select`.
+- **Parámetros:** `STDIN_FILENO`, `&rfds`.
+- **Retorno:** macro sin valor.
+- **Uso:** en cada iteración del bucle de `modo_fork`, antes de `select`.
+
+#### `FD_ZERO()`
+
+- **Cabecera:** `<sys/select.h>`.
+- **Propósito:** vaciar un conjunto de descriptores.
+- **Parámetros:** `&rfds`.
+- **Retorno:** macro sin valor.
+- **Uso:** al inicio de cada iteración de `modo_fork`.
+
+#### `S_ISREG()`
+
+- **Cabecera:** `<sys/stat.h>`.
+- **Propósito:** comprobar si el modo corresponde a un archivo regular.
+- **Parámetros:** `st.st_mode`.
+- **Retorno:** distinto de cero si es regular.
+- **Uso:** en `es_ejecutable`, para descartar directorios y otros tipos.
+
+#### `_exit()`
+
+- **Cabecera:** `<unistd.h>`.
+- **Propósito:** terminar el hijo inmediatamente sin vaciar buffers de stdio.
+- **Parámetros:** `127`.
+- **Retorno:** `void`, no retorna.
+- **Uso:** en la rama hija de `ejecutar_binario` cuando `execv` falla.
+
+#### `access()`
+
+- **Cabecera:** `<unistd.h>`.
+- **Propósito:** comprobar permisos de acceso a una ruta.
+- **Parámetros:** `ruta`, `X_OK`.
+- **Retorno:** `0` si está permitido, `-1` si no.
+- **Uso:** en `es_ejecutable`, tras `stat` y `S_ISREG`.
+
+#### `atoi()`
+
+- **Cabecera:** `<stdlib.h>`.
+- **Propósito:** convertir una cadena decimal a entero.
+- **Parámetros:** `linea`, `argv[1]`, argumentos numéricos.
+- **Retorno:** `int`.
+- **Uso:** PIDs, bloques, opciones de menú, número de marco y opción de `main`.
+
+#### `calloc()`
+
+- **Cabecera:** `<stdlib.h>`.
+- **Propósito:** reservar memoria inicializada a cero.
+- **Parámetros:** `TOTAL_FRAMES`, `PAGINA_BYTES`.
+- **Retorno:** `void *` o `NULL`.
+- **Uso:** en `sistema_init` para el buffer físico de 1 MiB.
+
+#### `clock_gettime()`
+
+- **Cabecera:** `<time.h>`.
+- **Propósito:** leer un reloj con resolución de nanosegundos.
+- **Parámetros:** `CLOCK_MONOTONIC`, `&ts`.
+- **Retorno:** `0` o `-1`.
+- **Uso:** en `ahora_segundos` para medir `tiempo_real`.
+
+#### `close()`
+
+- **Cabecera:** `<unistd.h>`.
+- **Propósito:** cerrar un descriptor.
+- **Parámetros:** `fd`.
+- **Retorno:** `0` o `-1`.
+- **Uso:** en las rutas de error de `validar_elf`, al terminar `cargar_pendientes`, en el hijo y en `ejecutar_binario`.
+
+#### `closedir()`
+
+
+- **Cabecera:** `<dirent.h>`.
+- **Propósito:** cerrar un flujo de directorio y liberar su descriptor.
+- **Parámetros:** `dir`.
+- **Retorno:** `0` o `-1`.
+- **Uso:** al terminar el recorrido de cada directorio dentro de `inicializar_catalogo`.
+
+#### `dirent`
+
+
+- **Cabecera:** `<dirent.h>`.
+- **Propósito:** `struct dirent`, entrada de directorio con el campo `d_name` usado como nombre del ejecutable.
+- **Parámetros:** tipo, sin parametros propios.
+- **Retorno:** no aplica; `readdir` devuelve `struct dirent *`.
+- **Uso:** `struct dirent *entrada` en `inicializar_catalogo`; cada `entrada->d_name` se filtra y se guarda en el catalogo.
 
 #### `execv()`
-Sustituye el proceso actual por el ejecutable indicado.
 
-- Requerimiento: `<unistd.h>`.
-- Parámetros: Ruta del binario y arreglo de argumentos terminado en `NULL`..
-- Valor de retorno: `int`: solo retorna `-1` si falla; en exito no regresa..
-- Uso en el programa: El hijo ejecuta de verdad el binario solicitado con sus argumentos (`e /bin/sleep 5`)..
+- **Cabecera:** `<unistd.h>`.
+- **Propósito:** reemplazar la imagen del proceso por el binario indicado.
+- **Parámetros:** `ruta`, `args`.
+- **Retorno:** `-1` si falla; en éxito no retorna.
+- **Uso:** en el hijo de `ejecutar_binario`; es la ejecución real conservada.
 
-#### `sizeof`
-Devuelve el tamano en bytes de un tipo u objeto.
+#### `exit()`
 
-- Requerimiento: `operador del lenguaje C`.
-- Parámetros: Un tipo o una expresion; no se evalúa la expresion..
-- Valor de retorno: `size_t`: tamano en bytes..
-- Uso en el programa: Fija los tamanos de los buffers de lectura (`linea`, `nombre`) y el número de elementos en las reservas..
+- **Cabecera:** `<stdlib.h>`.
+- **Propósito:** terminar el proceso con vaciado de buffers.
+- **Parámetros:** `1`.
+- **Retorno:** `void`, no retorna.
+- **Uso:** si fallan `sigaction` o `calloc`.
 
-### 5.25 Funciones propias — resumen de las 30 funciones
+#### `fflush()`
 
-Una línea por función, en orden de aparición, con su número de línea y lo que devuelve.
+- **Cabecera:** `<stdio.h>`.
+- **Propósito:** forzar la escritura de `stdout`.
+- **Parámetros:** `stdout`.
+- **Retorno:** `0` o `EOF`.
+- **Uso:** tras cada prompt `Carga en caliente activa > ` en `modo_fork`.
 
-- **`sistema_init(Sistema *s)`** (línea 60): Inicializa el estado completo del simulador y reserva el buffer fisico. Retorno: `void`.
-- **`sistema_limpiar(Sistema *s)`** (línea 76): Reinicia marcos y procesos conservando el buffer fisico ya reservado. Retorno: `void`.
-- **`sistema_destruir(Sistema *s)`** (línea 89): Libera el buffer fisico al terminar el programa. Retorno: `void`.
-- **`asignar_memoria(Sistema *s)`** (línea 98): Asigna marcos libres a los procesos simulados con first-fit. Retorno: `void`.
-- **`buscar_proceso(const Sistema *s, int pid)`** (línea 123): Busca un proceso por su PID dentro de la cola. Retorno: `int`: indice del proceso en `s->procesos`, o `-1` si no existe.
-- **`mostrar_estado(const Sistema *s)`** (línea 135): Imprime el estado de los modos simulados (1 a 4). Retorno: `void`.
-- **`agregar_proceso(Sistema *s, int pid, const char *nombre, int bloques)`** (línea 184): Agrega un proceso simulado a la cola. Retorno: `int`: `0` exito, `-1` cola llena, `-2` PID duplicado, `-3` bloques invalidos.
-- **`liberar_proceso(Sistema *s, int pid)`** (línea 216): Finaliza un proceso y devuelve sus marcos al sistema. Retorno: `int`: `0` exito o `-1` si el PID no existe.
-- **`modo_crear(Sistema *s)`** (línea 259): Interfaz interactiva del modo 1 para crear procesos simulados. Retorno: `void`.
-- **`modo_liberar(Sistema *s)`** (línea 319): Interfaz interactiva del modo 2 para finalizar un proceso. Retorno: `void`.
-- **`menu_mostrar_opciones(void)`** (línea 340): Imprime las cuatro opciones del menu interactivo. Retorno: `void`.
-- **`modo_menu(Sistema *s)`** (línea 348): Menu continuo del modo 4: agregar, liberar y ver estado. Retorno: `void`.
-- **`modo_auto(Sistema *s)`** (línea 431): Demostracion automatica del modo 3. Retorno: `void`.
-- **`ahora_segundos(void)`** (línea 495): Obtiene el instante actual del reloj monotonico en segundos. Retorno: `double`: segundos desde un punto arbitrario, o `0.0` si falla `clock_gettime`.
-- **`duracion_aleatoria(void)`** (línea 505): Genera la duracion simulada de un proceso real. Retorno: `unsigned int`: milisegundos entre 200 y 3000.
-- **`es_ejecutable(const char *ruta)`** (línea 511): Valida que una ruta corresponda a un archivo ejecutable. Retorno: `int`: `1` si es regular y ejecutable, `0` en caso contrario.
-- **`buscar_marco_libre(const Sistema *s)`** (línea 524): Localiza el primer marco disponible. Retorno: `int`: indice del primer marco `-1`, o `-1` si los 256 estan ocupados.
-- **`cargar_bloque_desde_archivo(Sistema *s, int idx, int marco, int bloque)`** (línea 538): Copia fisicamente una pagina del binario a un marco del buffer. Retorno: `int`: `0` si la copia termino, `-1` si fallo `open` o `pread`.
-- **`cargar_pendientes(Sistema *s, int idx)`** (línea 573): Copia al buffer todos los bloques que le faltan a un proceso real. Retorno: `int`: numero de bloques copiados en esta llamada (0 si no es real o no hay huecos).
-- **`agregar_proceso_real(Sistema *s, const char *ruta, int pid, int bloques, long duracion_ms)`** (línea 592): Registra un binario real y dispara su carga fisica. Retorno: `int`: `0` exito, `-1` cola llena, `-2` PID duplicado.
-- **`mostrar_estado_carga(const Sistema *s)`** (línea 625): Muestra el estado del modo 5 con tiempos y bytes reales. Retorno: `void`.
-- **`mostrar_marco(const Sistema *s, int marco)`** (línea 691): Vuelca los primeros 64 bytes de un marco en hexadecimal y ASCII. Retorno: `void`.
-- **`ejecutar_binario(Sistema *s, int argc, char **argv, int start)`** (línea 722): Valida, lanza y registra un binario real con argumentos. Retorno: `int`: `0` si se lanzo y registro, `-1` si faltan argumentos, la ruta no es valida, falla `fork` o no se pudo registrar.
-- **`reapear_hijos(Sistema *s)`** (línea 784): Recolecta los hijos reales que ya terminaron sin bloquear. Retorno: `int`: `1` si hubo cambios, `0` si no.
-- **`descargar_procesos(Sistema *s)`** (línea 803): Descarga los marcos cuando se cumple real + simulado. Retorno: `int`: `1` si descargo al menos un proceso, `0` si no.
-- **`terminar_todos(Sistema *s)`** (línea 831): Termina los hijos reales y deja el sistema reutilizable. Retorno: `void`.
-- **`dividir_comandos(char *linea, char **argv, int max)`** (línea 845): Divide una linea de comando en tokens separados por espacios o tabuladores. Retorno: `int`: cantidad de argumentos obtenidos.
-- **`modo_fork(Sistema *s, int argc, char **argv)`** (línea 868): Modo 5: carga real de binarios con interfaz no bloqueante. Retorno: `void`.
-- **`uso(const char *prog)`** (línea 956): Imprime la ayuda del programa en stderr. Retorno: `void`.
-- **`main(int argc, char **argv)`** (línea 975): Punto de entrada: valida la opcion y coordina todos los modos. Retorno: `int`: `0` en salida normal, `1` si faltan argumentos o la opcion no existe.
+#### `fgets()`
+
+- **Cabecera:** `<stdio.h>`.
+- **Propósito:** leer una línea limitada desde un flujo.
+- **Parámetros:** buffer, tamaño, `stdin`.
+- **Retorno:** `char *` o `NULL` en EOF.
+- **Uso:** en todos los modos interactivos; el `NULL` provoca salida limpia.
+
+#### `fork()`
+
+- **Cabecera:** `<unistd.h>`.
+- **Propósito:** crear un proceso hijo.
+- **Parámetros:** ninguno.
+- **Retorno:** `pid_t`: `0` hijo, positivo padre, `-1` error.
+- **Uso:** en `ejecutar_binario`, después de verificar marcos y ranura.
+
+#### `fprintf()`
+
+- **Cabecera:** `<stdio.h>`.
+- **Propósito:** escribir formateado en un flujo.
+- **Parámetros:** `stderr`, formato, argumentos.
+- **Retorno:** número de caracteres o negativo.
+- **Uso:** en `uso()`.
+
+#### `free()`
+
+- **Cabecera:** `<stdlib.h>`.
+- **Propósito:** liberar memoria dinámica.
+- **Parámetros:** `s->memoria`, nodos de `EntradaPagina`.
+- **Retorno:** `void`.
+- **Uso:** en `sistema_destruir` y `liberar_tabla_paginas`.
+
+#### `fstat()`
+
+- **Cabecera:** `<sys/stat.h>`.
+- **Propósito:** obtener información del archivo de un descriptor.
+- **Parámetros:** `fd`, `&st`.
+- **Retorno:** `0` o `-1`.
+- **Uso:** en `validar_elf` para el tamaño mínimo y `st.st_size`.
+
+#### `getenv()`
+
+
+- **Cabecera:** `<stdlib.h>`.
+- **Propósito:** leer el valor de una variable de entorno.
+- **Parámetros:** `"PATH"`.
+- **Retorno:** `char *` o `NULL` si no existe.
+- **Uso:** en `inicializar_catalogo`; si es `NULL` o vacia se usa `/bin:/usr/bin` como respaldo.
+
+#### `getpid()`
+
+- **Cabecera:** `<unistd.h>`.
+- **Propósito:** devolver el PID del proceso actual.
+- **Parámetros:** ninguno.
+- **Retorno:** `pid_t`.
+- **Uso:** en la semilla de `srand` dentro de `modo_fork`.
+
+#### `kill()`
+
+- **Cabecera:** `<signal.h>`.
+- **Propósito:** enviar una señal a un proceso.
+- **Parámetros:** `pid`, `SIGTERM`.
+- **Retorno:** `0` o `-1`.
+- **Uso:** al agotarse el tick, en `terminar_todos` y si falla el registro del hijo.
+
+#### `lseek()`
+
+- **Cabecera:** `<unistd.h>`.
+- **Propósito:** reposicionar el puntero de un descriptor.
+- **Parámetros:** `fd`, `0`, `SEEK_SET`.
+- **Retorno:** `off_t` o `-1`.
+- **Uso:** en `validar_elf`, después de leer la identificación ELF.
+
+#### `malloc()`
+
+- **Cabecera:** `<stdlib.h>`.
+- **Propósito:** reservar memoria dinámica.
+- **Parámetros:** `sizeof(EntradaPagina)`.
+- **Retorno:** `void *` o `NULL`.
+- **Uso:** en `insertar_entrada_pagina`.
+
+#### `memset()`
+
+- **Cabecera:** `<string.h>`.
+- **Propósito:** rellenar un bloque con un byte.
+- **Parámetros:** destino, `0`, longitud.
+- **Retorno:** `void *`.
+- **Uso:** limpieza de `sigaction`, marcos, buffer completo y colchón de página.
+
+#### `open()`
+
+- **Cabecera:** `<fcntl.h>`.
+- **Propósito:** abrir un archivo y devolver su descriptor.
+- **Parámetros:** `ruta`, `O_RDONLY`.
+- **Retorno:** fd o `-1`.
+- **Uso:** en `validar_elf` y `cargar_pendientes`.
+
+#### `opendir()`
+
+
+- **Cabecera:** `<dirent.h>`.
+- **Propósito:** abrir un directorio para recorrerlo.
+- **Parámetros:** `directorio`, obtenido de `strtok_r` sobre `$PATH`.
+- **Retorno:** `DIR *` o `NULL` si no se puede abrir.
+- **Uso:** en `inicializar_catalogo`; un directorio que no abre se omite y no cuenta en `cat->directorios`.
+
+#### `perror()`
+
+- **Cabecera:** `<stdio.h>`.
+- **Propósito:** imprimir en `stderr` el error actual con una etiqueta.
+- **Parámetros:** texto (`sigaction`, `calloc`, `open`, `pread`, `fork`, ...).
+- **Retorno:** `void`.
+- **Uso:** en todas las llamadas del sistema que pueden fallar.
+
+#### `pread()`
+
+- **Cabecera:** `<unistd.h>`.
+- **Propósito:** leer desde un offset explícito sin mover el puntero.
+- **Parámetros:** `fd`, destino, `PAGINA_BYTES`, `pagina * PAGINA_BYTES`.
+- **Retorno:** `ssize_t`.
+- **Uso:** en `cargar_pagina`, copia cada página al marco físico.
+
+#### `printf()`
+
+- **Cabecera:** `<stdio.h>`.
+- **Propósito:** escribir salida formateada en `stdout`.
+- **Parámetros:** formato y argumentos.
+- **Retorno:** caracteres escritos.
+- **Uso:** menús, estados, mapa, barras, volcados y mensajes `[+]`, `[-]`, `[RELOJ]`, `[OK]`.
+
+#### `putchar()`
+
+- **Cabecera:** `<stdio.h>`.
+- **Propósito:** escribir un carácter en `stdout`.
+- **Parámetros:** carácter ASCII o `'.'`.
+- **Retorno:** carácter o `EOF`.
+- **Uso:** columna ASCII de `mostrar_marco`.
+
+#### `rand()`
+
+- **Cabecera:** `<stdlib.h>`.
+- **Propósito:** generar un entero pseudoaleatorio.
+- **Parámetros:** ninguno.
+- **Retorno:** `int`.
+- **Uso:** en `duracion_aleatoria` (10–24 ticks).
+
+#### `read()`
+
+- **Cabecera:** `<unistd.h>`.
+- **Propósito:** leer bytes desde la posición actual del descriptor.
+- **Parámetros:** `fd`, `ident`, `EI_NIDENT`.
+- **Retorno:** `ssize_t`.
+- **Uso:** en `validar_elf` para comprobar `ELFMAG`.
+
+#### `readdir()`
+
+
+- **Cabecera:** `<dirent.h>`.
+- **Propósito:** Leer sucesivamente las entradas de un directorio abierto.
+- **Parámetros:** `dir`, puntero `DIR *` devuelto por `opendir`.
+- **Retorno:** `struct dirent *` con cada entrada, o `NULL` al terminar o si hay error.
+- **Uso:** en el bucle `while ((entrada = readdir(dir)) != NULL ...)` de `inicializar_catalogo`, donde `entrada->d_name` se filtra y se indexa.
+
+#### `select()`
+
+- **Cabecera:** `<sys/select.h>`.
+- **Propósito:** esperar eventos con tiempo de espera.
+- **Parámetros:** `STDIN_FILENO + 1`, `&rfds`, `NULL`, `NULL`, `&tv`.
+- **Retorno:** descriptores listos, `0` por timeout o `-1`.
+- **Uso:** bucle principal de `modo_fork`; el timeout dispara el tick.
+
+#### `sigaction()`
+
+- **Cabecera:** `<signal.h>`.
+- **Propósito:** instalar la acción asociada a una señal.
+- **Parámetros:** `SIGINT`, `&sa`, `NULL`.
+- **Retorno:** `0` o `-1`.
+- **Uso:** en `configurar_senales`.
+
+#### `sigemptyset()`
+
+- **Cabecera:** `<signal.h>`.
+- **Propósito:** inicializar una máscara de señales vacía.
+- **Parámetros:** `&sa.sa_mask`.
+- **Retorno:** `0` o `-1`.
+- **Uso:** en `configurar_senales`, antes de `sigaction`.
+
+#### `sizeof()`
+
+- **Cabecera:** operador del lenguaje C, sin cabecera.
+- **Propósito:** obtener el tamaño en bytes de un tipo u objeto.
+- **Parámetros:** tipo o expresión.
+- **Retorno:** `size_t`.
+- **Uso:** en `malloc`, `calloc`, `memset` y límites de `fgets`.
+
+#### `snprintf()`
+
+
+- **Cabecera:** `<stdio.h>`.
+- **Propósito:** formatear una cadena con un limite de longitud.
+- **Parámetros:** buffer destino, tamano, formato y argumentos.
+- **Retorno:** `int` con la longitud que se habria escrito.
+- **Uso:** en `inicializar_catalogo` para construir `ruta = directorio + "/" + d_name` y copiar nombre/ruta sin desbordar `MAX_NOMBRE_CMD`/`MAX_RUTA_CMD`.
+
+#### `srand()`
+
+- **Cabecera:** `<stdlib.h>`.
+- **Propósito:** sembrar el generador pseudoaleatorio.
+- **Parámetros:** `time(NULL) ^ getpid()`.
+- **Retorno:** `void`.
+- **Uso:** al entrar en `modo_fork`.
+
+#### `stat()`
+
+- **Cabecera:** `<sys/stat.h>`.
+- **Propósito:** obtener información de un archivo por ruta.
+- **Parámetros:** `ruta`, `&st`.
+- **Retorno:** `0` o `-1`.
+- **Uso:** en `es_ejecutable`.
+
+#### `strchr()`
+
+
+- **Cabecera:** `<string.h>`.
+- **Propósito:** buscar la primera aparicion de un caracter en una cadena.
+- **Parámetros:** `token`, `'/'`.
+- **Retorno:** `char *` o `NULL`.
+- **Uso:** en `lanzar_token` decide si el token es una ruta directa o un nombre que debe resolverse en el catalogo.
+
+#### `strcmp()`
+
+- **Cabecera:** `<string.h>`.
+- **Propósito:** comparar dos cadenas terminadas en NUL.
+- **Parámetros:** línea leída y literales (`q`, `salir`, `exit`, `t`, `l`, `mapa`).
+- **Retorno:** `0` si son iguales.
+- **Uso:** clasificación de comandos en `modo_fork`.
+
+#### `strcspn()`
+
+- **Cabecera:** `<string.h>`.
+- **Propósito:** medir el prefijo sin caracteres de un conjunto.
+- **Parámetros:** `linea`, `"\n"` o `"\r\n"`.
+- **Retorno:** `size_t`.
+- **Uso:** quitar el salto de línea de `fgets`.
+
+#### `strncmp()`
+
+
+- **Cabecera:** `<string.h>`.
+- **Propósito:** comparar los primeros `n` caracteres de dos cadenas.
+- **Parámetros:** `linea`, `"bin"`, `3`.
+- **Retorno:** `0` si los prefijos coinciden.
+- **Uso:** en `modo_fork` reconoce el comando `bin <nombre>` sin confundirlo con otros tokens.
+
+#### `strncpy()`
+
+- **Cabecera:** `<string.h>`.
+- **Propósito:** copiar hasta `n` bytes entre cadenas.
+- **Parámetros:** destino, origen, `MAX_NOMBRE - 1` o `MAX_RUTA - 1`.
+- **Retorno:** `char *`.
+- **Uso:** copiar nombres y rutas con límite, forzando el NUL.
+
+#### `strrchr()`
+
+- **Cabecera:** `<string.h>`.
+- **Propósito:** buscar la última aparición de un carácter.
+- **Parámetros:** `ruta`, `'/'`.
+- **Retorno:** `char *` o `NULL`.
+- **Uso:** en `agregar_proceso_real` para mostrar solo el nombre base.
+
+#### `strtok_r()`
+
+
+- **Cabecera:** `<string.h>` (extension POSIX).
+- **Propósito:** dividir una cadena en tokens de forma reentrante.
+- **Parámetros:** `copia_path`, `":"`, `&saveptr`.
+- **Retorno:** `char *` al siguiente token o `NULL` cuando se acaba `$PATH`.
+- **Uso:** recorre los directorios de `$PATH` en orden dentro de `inicializar_catalogo`.
+
+#### `time()`
+
+- **Cabecera:** `<time.h>`.
+- **Propósito:** devolver el tiempo actual en segundos.
+- **Parámetros:** `NULL`.
+- **Retorno:** `time_t`.
+- **Uso:** en la semilla de `srand`.
+
+#### `usleep()`
+
+- **Cabecera:** `<unistd.h>`.
+- **Propósito:** suspender durante microsegundos.
+- **Parámetros:** `800000`, `1200000`.
+- **Retorno:** `0` o `-1`.
+- **Uso:** pausas entre pasos de `modo_auto`.
+
+#### `waitpid()`
+
+- **Cabecera:** `<sys/wait.h>`.
+- **Propósito:** esperar un cambio de estado de un hijo.
+- **Parámetros:** `pid` o `-1`, `&estado`/`NULL`, `0` o `WNOHANG`.
+- **Retorno:** `pid_t`.
+- **Uso:** `reapear_hijos`, `procesar_tick`, `terminar_todos` y fallo de registro.
+
+### 5.9 Resumen de las 47 funciones propias
+
+| # | Función | Líneas | Papel en una línea |
+| # | Función | Líneas | Papel en una línea |
+|:-:|---|:--:|---|
+| 1 | `manejador_sigint` | 107–110 | Marca la bandera de salida al recibir `SIGINT` |
+| 2 | `configurar_senales` | 112–124 | Instala el manejador con `sigaction` sin `SA_RESTART` |
+| 3 | `catalogo_tiene` | 127–135 | Conserva el primer nombre del PATH |
+| 4 | `archivo_es_elf` | 138–151 | Filtra la magia ELF de 4 bytes |
+| 5 | `inicializar_catalogo` | 154–206 | Indexa los ELF de $PATH e imprime el conteo |
+| 6 | `resolver_comando` | 209–217 | Nombre suelto a la primera ruta completa |
+| 7 | `listar_coincidencias` | 220–233 | Implementa bin <nombre> |
+| 8 | `es_builtin` | 236–249 | Reconoce 18 comandos internos del shell |
+| 9 | `sistema_init` | 251–276 | Inicializa marcos, ranuras y reserva 1 MiB |
+| 10 | `sistema_limpiar` | 278–292 | Reinicia tablas y marcos sin liberar el buffer |
+| 11 | `sistema_destruir` | 294–297 | Libera el buffer físico |
+| 12 | `contar_marcos_libres` | 300–309 | Cuenta marcos libres para la carga atómica |
+| 13 | `buscar_marco_libre` | 315–322 | Primer marco libre, *first-fit* |
+| 14 | `insertar_entrada_pagina` | 324–346 | Agrega página virtual → marco y metadatos |
+| 15 | `liberar_tabla_paginas` | 348–369 | Limpia marcos y libera la tabla enlazada |
+| 16 | `asignar_marco_simulado` | 372–380 | Asigna un marco a un proceso simulado |
+| 17 | `asignar_memoria` | 383–395 | Completa bloques de los modos 1–4 |
+| 18 | `buscar_proceso` | 398–405 | Busca una ranura por PID |
+| 19 | `buscar_slot_libre` | 408–415 | Busca ranura libre entre 26 |
+| 20 | `barra_progreso` | 421–431 | Genera la barra `[#---]` de ticks |
+| 21 | `imprimir_mapa_memoria` | 434–473 | Mapa 16×16, porcentaje y vidas |
+| 22 | `mostrar_estado` | 476–513 | Vista clásica con colores ANSI |
+| 23 | `mostrar_marco` | 516–541 | Volcado hexadecimal de 64 bytes |
+| 24 | `agregar_proceso` | 547–577 | Crea un proceso simulado |
+| 25 | `liberar_slot` | 579–597 | Libera ranura, páginas y marcos |
+| 26 | `liberar_proceso` | 599–613 | Finaliza por PID y reasigna |
+| 27 | `modo_crear` | 615–671 | Modo 1: alta interactiva |
+| 28 | `modo_liberar` | 673–689 | Modo 2: baja interactiva |
+| 29 | `menu_mostrar_opciones` | 691–697 | Imprime el menú 1–4 |
+| 30 | `modo_menu` | 699–764 | Modo 4: menú interactivo |
+| 31 | `modo_auto` | 766–814 | Modo 3: demostración automática |
+| 32 | `ahora_segundos` | 820–826 | Reloj monotónico en segundos |
+| 33 | `duracion_aleatoria` | 828–830 | Vida aleatoria de 10 a 24 ticks |
+| 34 | `es_ejecutable` | 832–840 | Valida ruta regular y ejecutable |
+| 35 | `validar_elf` | 843–881 | Valida magia ELF y devuelve el fd |
+| 36 | `cargar_pagina` | 884–901 | Copia una página al marco con `pread` |
+| 37 | `cargar_pendientes` | 904–923 | Carga páginas pendientes del proceso real |
+| 38 | `agregar_proceso_real` | 926–963 | Registra el hijo y copia sus páginas |
+| 39 | `dividir_comandos` | 966–983 | Tokeniza la línea de comandos |
+| 40 | `ejecutar_binario` | 986–1057 | Carga atómica y `fork` + `execv` |
+| 41 | `reapear_hijos` | 1060–1073 | `waitpid(WNOHANG)` y tiempo real |
+| 42 | `procesar_tick` | 1076–1096 | Descuenta ticks y libera al llegar a cero |
+| 43 | `terminar_todos` | 1099–1110 | Mata hijos y limpia todo |
+| 44 | `lanzar_token` | 1113–1132 | Resuelve por nombre o ruta y delega en ejecutar_binario |
+| 45 | `modo_fork` | 1134–1236 | Modo 5: `select`, comandos y reloj |
+| 46 | `uso` | 1238–1251 | Ayuda en `stderr` |
+| 47 | `main` | 1253–1291 | Despacha modos y libera al salir |
+
+### 5.10 Catálogo, resolución por nombre y ruta completa
+
+Al entrar en el modo 5, `modo_fork` llama una sola vez a `inicializar_catalogo` (154–206). El catálogo es una tabla de pares `nombre -> ruta` (`EntradaCatalogo`, líneas 86–89) con un máximo de `MAX_CATALOGO 4096` entradas. Se recorre `$PATH` con `strtok_r` en el orden original; para cada directorio se aceptan solo archivos regulares (`S_ISREG`), ejecutables (`access(X_OK)`) con magia ELF (`archivo_es_elf`). `catalogo_tiene` (127–135) descarta cualquier nombre ya visto, por lo que **se conserva el primer `match` en orden de `$PATH`**: si `/usr/bin` aparece antes que `/bin`, `ls` se resuelve a `/usr/bin/ls`, tal como muestra la corrida real.
+
+Cuando el usuario teclea un nombre suelto, `lanzar_token` (1113–1132) mira si contiene `/`. Si no lo contiene, comprueba primero `es_builtin` (236–249): `cd`, `alias`, `export`, `source`, `history`, `jobs`, `fg`, `bg`, `wait`, `read`, `set`, `shift`, `trap`, `umask`, `unset`, `times`, `exit` y `salir` son internos del shell y no tienen archivo en disco, así que se avisa `[!] 'cd' es un comando interno del shell, no tiene ejecutable en disco.` En segundo lugar llama a `resolver_comando` (209–217); si no hay ruta, imprime `[!] No encontrado en $PATH: noexiste`. Si hay ruta, o si el token ya incluye `/` (por ejemplo `e /bin/sleep 5`), se usa directamente como argumento de `ejecutar_binario`.
+
+El comando `bin <nombre>` invoca `listar_coincidencias` (220–233) y muestra todas las rutas guardadas para ese nombre junto con `  N ruta(s) encontrada(s).` En la corrida, `bin ls` devuelve `/usr/bin/ls` y `1 ruta(s) encontrada(s).`, coherente con la regla de primer `match`.
+
+La ruta resuelta no solo se usa para `execv`: `agregar_proceso_real` (926–963) la guarda en `p->ruta`, e `imprimir_mapa_memoria` (434–473) la añade al final de la línea de cada proceso activo. Por eso el mapa muestra textualmente:
+
+```text
+  [A] PID:170532 | Pags: 35 | [####################] 18/18 ticks | real 0.000 s | ls -> /usr/bin/ls
+```
+
+Esa línea `ls -> /usr/bin/ls` es la prueba visible de que el nombre tecleado se resolvió desde `$PATH` y de que los 35 marcos del proceso `A` provienen de `/usr/bin/ls`.
 
 ## 6. Diagramas de flujo
 
 ### 6.1 Diagrama de bloques: cómo `main()` llama a las funciones
 
-Este diagrama muestra las **llamadas entre funciones** del programa (quién invoca a quién), desde `main()` hasta las utilidades de cada modo. No es un flujo de datos, sino el grafo de apelados: cada flecha es una llamada real presente en el código.
+Este diagrama muestra las **llamadas entre funciones** del programa (quién invoca a quién), desde `main()` hasta las utilidades de cada modo. No es un flujo de datos, sino el grafo de apelados: cada flecha es una llamada real presente en el código. Incluye las funciones incorporadas en la comparación con la referencia (tabla de páginas, validación ELF, mapa de marcos, reloj de ticks y señales) y el catálogo de `$PATH`: `inicializar_catalogo` se llama al entrar en el modo 5; `lanzar_token` resuelve nombres con `resolver_comando` y `bin` usa `listar_coincidencias`.
 
 ```mermaid
 flowchart TD
-    A["main()"] --> B["sistema_init()"]
-    B --> C{"opcion = atoi(argv[1])"}
+    MAIN["main()"] --> INIT["sistema_init()"]
+    INIT --> DEC{"opcion = atoi(argv[1])"}
 
-    C -->|"1"| M1["modo_crear()"]
-    C -->|"2"| M2["modo_liberar()"]
-    C -->|"3"| M3["modo_auto()"]
-    C -->|"4"| M4["modo_menu()"]
-    C -->|"5"| M5["modo_fork()"]
-    C -->|"otra"| U["uso()"]
+    DEC -->|"1"| M1["modo_crear()"]
+    DEC -->|"2"| M2["modo_liberar()"]
+    DEC -->|"3"| M3["modo_auto()"]
+    DEC -->|"4"| M4["modo_menu()"]
+    DEC -->|"5"| M5["modo_fork()"]
+    DEC -->|"otra"| USO["uso()"]
 
     M1 --> AG["agregar_proceso()"]
-    M2 --> LI["liberar_proceso()"]
-    M3 --> AG
-    M3 --> LI
-    M3 --> ME["mostrar_estado()"]
-    M4 --> AG
-    M4 --> LI
-    M4 --> ME
-    M4 --> MM["menu_mostrar_opciones()"]
-    M1 --> ME
+    M1 --> ME["mostrar_estado()"]
+    M2 --> LP["liberar_proceso()"]
     M2 --> ME
+    M3 --> AG
+    M3 --> LP
+    M3 --> ME
+    M4 --> MMO["menu_mostrar_opciones()"]
+    M4 --> ME
+    M4 --> AG
+    M4 --> LP
 
     AG --> BP["buscar_proceso()"]
+    AG --> BS["buscar_slot_libre()"]
     AG --> AM["asignar_memoria()"]
-    LI --> BP
-    LI --> AM
-    LI --> CP["cargar_pendientes()"]
+    AM --> AMS["asignar_marco_simulado()"]
+    AMS --> BML["buscar_marco_libre()"]
+    AMS --> IP["insertar_entrada_pagina()"]
 
+    LP --> BP
+    LP --> LS["liberar_slot()"]
+    LS --> LTP["liberar_tabla_paginas()"]
+    LP --> AM
+    LP --> CP["cargar_pendientes()"]
+    CP --> BML
+    CP --> CG["cargar_pagina()"]
+    CG --> IP
+
+    M5 --> CS["configurar_senales()"]
+    CS --> MSIG["manejador_sigint()"]
+    M5 --> IC["inicializar_catalogo()"]
+    IC --> CT["catalogo_tiene()"]
+    IC --> AE["archivo_es_elf()"]
     M5 --> DC["dividir_comandos()"]
+    M5 --> LT["lanzar_token()"]
+    LT --> IB["es_builtin()"]
+    LT --> RC["resolver_comando()"]
+    M5 --> LC["listar_coincidencias()"]
     M5 --> EB["ejecutar_binario()"]
-    M5 --> RH["reapear_hijos()"]
-    M5 --> DP["descargar_procesos()"]
-    M5 --> EC["mostrar_estado_carga()"]
+    LT --> EB
+    M5 --> PT["procesar_tick()"]
+    M5 --> IMM["imprimir_mapa_memoria()"]
     M5 --> MV["mostrar_marco()"]
+    M5 --> RH["reapear_hijos()"]
     M5 --> TT["terminar_todos()"]
 
     EB --> EE["es_ejecutable()"]
+    EB --> VE["validar_elf()"]
     EB --> DA["duracion_aleatoria()"]
+    EB --> CFR["contar_marcos_libres()"]
+    EB --> BML
+    EB --> BS
     EB --> APR["agregar_proceso_real()"]
-    APR --> AH["ahora_segundos()"]
-    APR --> CP
-    CP --> BC["cargar_bloque_desde_archivo()"]
-    BC --> BM["buscar_marco_libre()"]
-    RH --> AH
+    APR --> AS["ahora_segundos()"]
+    APR --> CG
+    RH --> AS
     RH --> BP
-    DP --> AH
-    DP --> LI
-    TT --> SL["sistema_limpiar()"]
 
-    AG --> Z["sistema_destruir()"]
-    LI --> Z
-    ME --> Z
-    EC --> Z
-    MV --> Z
-    U --> Z
-    TT --> Z
-    Z --> R["return 0"]
+    PT --> LS
+    PT --> AHK["ahora_segundos()"]
+    TT --> SL["sistema_limpiar()"]
+    SL --> LS
+    IMM --> BPGB["barra_progreso()"]
+    IMM --> CFR
+
+    MAIN --> SD["sistema_destruir()"]
+    USO --> SD
+    SD --> RET["return 0"]
 ```
 
-Lectura rápida: los modos 1–4 comparten el núcleo simulado (`agregar_proceso`, `liberar_proceso`, `mostrar_estado`), mientras que el modo 5 usa la rama de carga real (`ejecutar_binario` → `agregar_proceso_real` → `cargar_pendientes` → `cargar_bloque_desde_archivo` → `buscar_marco_libre`) y las utilidades de tiempo y descarga. Todas las ramas convergen en `sistema_destruir()` antes de `return 0`.
+Lectura rápida: los modos 1–4 comparten el núcleo simulado (`agregar_proceso`, `liberar_proceso`, `mostrar_estado`) y toda página pasa por `insertar_entrada_pagina`. El modo 5 usa la rama real (`ejecutar_binario` → `validar_elf` → `agregar_proceso_real` → `cargar_pagina` → `insertar_entrada_pagina`), comprueba `contar_marcos_libres` antes de `fork`, y alimenta el mapa con `imprimir_mapa_memoria` y el reloj con `procesar_tick`. Antes de ese bucle, `inicializar_catalogo` indexa los ELF de `$PATH`, `lanzar_token` convierte nombres en rutas completas y `listar_coincidencias` atiende `bin`. Todas las ramas convergen en `sistema_destruir()` antes de `return 0`.
+
+### 6.2 Ciclo del reloj de ticks y salida por señal
+
+```mermaid
+flowchart TD
+    INI["modo_fork(): select con DURACION_TICK"] --> DEC{"select devolvio un descriptor"}
+    DEC -->|"timeout cero"| TICK["procesar_tick()"]
+    DEC -->|"entrada lista"| CMD["leer y ejecutar comando"]
+    DEC -->|"EINTR por SIGINT"| EXIT["terminar_todos()"]
+
+    TICK --> INC["tick_global mas uno"]
+    INC --> LOOP["recorrer las 26 ranuras activas"]
+    LOOP --> DEC2{"ticks_restantes llegaron a cero"}
+    DEC2 -->|"no"| MAPA["imprimir_mapa_memoria()"]
+    DEC2 -->|"si"| DEC3{"hijo aun no terminado"}
+    DEC3 -->|"si"| KILL["kill SIGTERM y waitpid"]
+    DEC3 -->|"no"| SLOT["liberar_slot()"]
+    KILL --> SLOT
+    SLOT --> LTP["liberar_tabla_paginas(): marcos a menos uno"]
+    LTP --> MAPA
+    MAPA --> PROMPT["prompt Carga en caliente activa"]
+    CMD --> REAP["reapear_hijos(): tiempo real"]
+    REAP --> PROMPT
+    PROMPT --> INI
+    EXIT --> CLEAN["sistema_limpiar() y sistema_destruir()"]
+    CLEAN --> END["return 0"]
+```
+
+El timeout de `select` es el único disparador del reloj: `procesar_tick` decrementa la vida de todos los procesos activos y libera los que agotan sus 10–24 ticks, devolviendo sus marcos mediante `liberar_tabla_paginas`. Un `SIGINT` interrumpe `select` (`EINTR`), la bandera `terminar_simulacion` rompe el bucle y `terminar_todos` cierra hijos, tablas y marcos antes de retornar.
+
+
+### 6.3 Flujo de resolución de nombres desde `$PATH`
+
+Este diagrama muestra el camino que sigue un token tecleado en el modo 5 hasta convertirse en la ruta completa que recibe `execv`. Los nodos de decisión se escriben sin signos de interrogación para conservar la sintaxis Mermaid.
+
+```mermaid
+flowchart TD
+    IN["token tecleado en el modo 5"] --> LT["lanzar_token()"]
+    LT --> BARRA{"el token contiene barra"}
+    BARRA -->|"si"| DIRECTO["usar el token como ruta directa"]
+    BARRA -->|"no"| BUILTIN{"es_builtin"}
+    BUILTIN -->|"si"| AVISO["aviso de comando interno del shell"]
+    BUILTIN -->|"no"| RES["resolver_comando() en el catalogo"]
+    RES --> ENCONTRADA{"ruta encontrada"}
+    ENCONTRADA -->|"si"| RUTA["primera ruta de PATH, por ejemplo /usr/bin/ls"]
+    ENCONTRADA -->|"no"| FALLO["aviso No encontrado en PATH"]
+    CAT["inicializar_catalogo(): opendir, readdir, S_ISREG, X_OK, magia ELF"] --> RES
+    DIRECTO --> EXEC["ejecutar_binario()"]
+    RUTA --> EXEC
+    EXEC --> MAPA["imprimir_mapa_memoria(): nombre seguido de la ruta completa"]
+```
+
+`catalogo_tiene` garantiza que `resolver_comando` encuentre una sola ruta por nombre: la primera en orden de `$PATH`. De ahí que la línea del mapa sea `ls -> /usr/bin/ls` y que `bin ls` devuelva `/usr/bin/ls` con `1 ruta(s) encontrada(s).`
 
 ## 7. Ejecución
 
-Compilación y corrida real utilizadas para verificar el documento (sin advertencias con `-Wall -Wextra`):
+Compilación normal y compilación acelerada para pruebas (el reloj pasa de 10 s a 1 s por tick):
 
 ```bash
 gcc -O2 -Wall -Wextra programs/program-3.c -o /tmp/opencode/p3-doc
-{ printf 'e /bin/true\n'; sleep 0.5; printf 'v 0\n'; sleep 4; printf 'q\n'; } | /tmp/opencode/p3-doc 5
+gcc -O2 -Wall -Wextra -DDURACION_TICK=1 programs/program-3.c -o /tmp/opencode/p3-doc-fast
+printf 'ls\ncd\nnoexiste\nbin ls\nt\nq\n' | /tmp/opencode/p3-doc 5
 ```
 
-Salida real recortada (se omiten las 16 filas del mapa de marcos y parte de la tabla; se quitan los códigos de color ANSI para mayor legibilidad):
+Salida real de `/tmp/opencode/p3_catalogo_out.txt` (recortada: se omiten las filas repetidas de la cuadrícula de 256 marcos y parte de la carga de páginas; los PID y los bytes son los de la corrida original):
 
 ```text
-fork>   [+] marco   0  <- true  bloque 0  offset        0  4096 bytes
-  [+] marco   1  <- true  bloque 1  offset     4096  4096 bytes
-  [+] marco   2  <- true  bloque 2  offset     8192  4096 bytes
-  [+] marco   3  <- true  bloque 3  offset    12288  4096 bytes
-  [+] marco   4  <- true  bloque 4  offset    16384  4096 bytes
-  [+] marco   5  <- true  bloque 5  offset    20480  4096 bytes
-  [+] marco   6  <- true  bloque 6  offset    24576  2360 bytes
-[+] Ejecutando '/bin/true': PID 40593, 7 bloques, t simulado 1545 ms
-...
-(tabla de estados del modo 5)
-...
-PID      | Archivo                  |   Blq |  Carg |   Real(s) |   +Sim(s) | Estado
---------------------------------------------------------------------------------
-40593    | true                     |     7 |     7 |     0.200 |     1.345 | TERMINADO (esperando descarga)
---------------------------------------------------------------------------------
-Detalle de marcos ocupados (maximo 24):
-  marco   0: PID 40593, offset        0, 4096 bytes
-  marco   1: PID 40593, offset     4096, 4096 bytes
-  marco   2: PID 40593, offset     8192, 4096 bytes
-  marco   3: PID 40593, offset    12288, 4096 bytes
-  marco   4: PID 40593, offset    16384, 4096 bytes
-  marco   5: PID 40593, offset    20480, 4096 bytes
-  marco   6: PID 40593, offset    24576, 2360 bytes
-Marco 0 (PID 40593, offset 0, 4096 bytes):
-  0000  7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00  |.ELF............|
-  0010  03 00 3e 00 01 00 00 00 f0 19 00 00 00 00 00 00  |..>.............|
-  0020  40 00 00 00 00 00 00 00 b8 61 00 00 00 00 00 00  |@........a......|
-  0030  00 00 00 00 40 00 38 00 0d 00 40 00 1e 00 1d 00  |....@.8...@.....|
-...
-[-] Descargando 'true' (PID 40593): real 0.200 s + 1.345 s (simulado)
+[+] Catalogo: 2563 ejecutables ELF en 22 directorios de $PATH
+   ... (salida recortada) ...
+=== MODO 5: CARGA REAL DE BINARIOS (tick cada 10 s) ===
+Comandos:
+  ls, cat, ...     cargar por nombre (se resuelve en $PATH)
+  e <ruta|nombre>  cargar y ejecutar un ELF
+  bin <nombre>     mostrar todas las rutas del catalogo
+  v <marco>        volcar 64 bytes de un marco
+  l / mapa         mostrar el estado
+  t               terminar todos los procesos
+  q / salir       salir
+   ... (salida recortada) ...
 
-[-] Proceso 'true' (PID 40593) finalizado y memoria liberada.
-...
-fork> [+] Todos los procesos terminados y la memoria fue liberada.
-Saliendo del modo fork.
+============================================================
+ SIMULADOR DE PAGINACION | TICK #0 | MARCOS: 0/256 ocupados (0.0%)
+============================================================
+  000-015: [.][.][.][.][.][.][.][.][.][.][.][.][.][.][.][.]
+  240-255: [.][.][.][.][.][.][.][.][.][.][.][.][.][.][.][.]
+------------------------------------------------------------
+ PROCESOS ACTIVOS Y TIEMPO DE VIDA RESTANTE:
+  (Ningun proceso activo en memoria en este momento)
+============================================================
+   ... (salida recortada) ...
+Carga en caliente activa >   [+] marco   0  <- ls  pagina 0  offset        0  4096 bytes
+  [+] marco  34  <- ls  pagina 34  offset   139264  3048 bytes
+[+] Proceso [A] (PID 170532) cargado: '/usr/bin/ls' (142312 bytes -> 35 paginas, vida 18 ticks)
+   ... (salida recortada) ...
+============================================================
+ SIMULADOR DE PAGINACION | TICK #0 | MARCOS: 35/256 ocupados (13.7%)
+============================================================
+  000-015: [A][A][A][A][A][A][A][A][A][A][A][A][A][A][A][A]
+  [A] PID:170532 | Pags: 35 | [####################] 18/18 ticks | real 0.000 s | ls -> /usr/bin/ls
+============================================================
+   ... (salida recortada) ...
+Carga en caliente activa > fake_big
+gen_code_p3.py
+p3cat
+p3_catalogo_out.txt
+[!] 'cd' es un comando interno del shell, no tiene ejecutable en disco.
+   ... (salida recortada) ...
+============================================================
+ SIMULADOR DE PAGINACION | TICK #0 | MARCOS: 35/256 ocupados (13.7%)
+  [A] PID:170532 | Pags: 35 | [####################] 18/18 ticks | real 0.000 s | ls -> /usr/bin/ls
+============================================================
+   ... (salida recortada) ...
+Carga en caliente activa > [!] No encontrado en $PATH: noexiste
+   ... (salida recortada) ...
+============================================================
+ SIMULADOR DE PAGINACION | TICK #0 | MARCOS: 35/256 ocupados (13.7%)
+  [A] PID:170532 | Pags: 35 | [####################] 18/18 ticks | real 0.240 s | ls -> /usr/bin/ls
+============================================================
+   ... (salida recortada) ...
+Carga en caliente activa >   /usr/bin/ls
+  1 ruta(s) encontrada(s).
+Carga en caliente activa > 
+[-] Proceso [A] (PID 170532 - 'ls') termino: 35 marcos liberados.
+[OK] Procesos terminados, tablas de paginas y marcos liberados.
+Saliendo del modo fork. Simulacion finalizada sin fugas de memoria.
 ```
 
-En la corrida se observa el ciclo completo: siete bloques de `/bin/true` se copian con `pread` en los marcos 0 a 6 (el último solo 2360 bytes); el hijo PID 40593 se lanza con `execv` y se le asigna `t simulado 1545 ms`; el volcado del marco 0 muestra la cabecera `.ELF` de los bytes copiados; el hijo termina en 0.200 s reales y, al cumplirse el plazo de 1.545 s, se descarga con `real 0.200 s + 1.345 s (simulado)`, limpiando los siete marcos.
+Lectura de la corrida: el primer mensaje confirma el catálogo (2563 ELF en 22 directorios). Teclear `ls` no usa una ruta escrita a mano: `lanzar_token` pregunta a `resolver_comando` y obtiene `/usr/bin/ls`, que es el archivo que aparece en `[+] Proceso [A] (PID 170532) cargado: '/usr/bin/ls' ...`. El proceso ocupa 35 marcos (34 páginas completas de 4096 bytes y la última de 3048) y la línea del mapa muestra `ls -> /usr/bin/ls`. El comando `cd` no se busca en disco porque es un builtin, `noexiste` no está en el catálogo, y `bin ls` devuelve la ruta única `/usr/bin/ls` con `1 ruta(s) encontrada(s).` Finalmente `t` y `q` liberan los 35 marcos y terminan con `Saliendo del modo fork. Simulacion finalizada sin fugas de memoria.`
 
-Comandos disponibles en el modo 5:
+Comandos y ejemplos disponibles en el modo 5:
 
 ```text
-e <ruta> [args]  ejecutar un binario real (con argumentos)
-v <marco>        volcar 64 bytes de un marco ocupado
-l                mostrar el estado
-t                terminar todos los procesos
-q                salir
+ls                  nombre suelto: se resuelve desde $PATH a /usr/bin/ls
+cd                  builtin del shell: avisa que no tiene ejecutable en disco
+bin ls              muestra todas las rutas del catalogo para ese nombre
+e /bin/sleep 5      carga y ejecuta un ELF por ruta con argumentos
+/usr/bin/ls         ruta absoluta tecleada directamente (también funciona con '$PATH' resuelto)
+l / mapa            mostrar el mapa y el estado
+v 0                 volcar 64 bytes del marco 0
+t                   terminar todos los procesos
+q / salir / exit    salir con limpieza
 ```
 
-También se pueden pasar binarios iniciales desde la línea de comandos: `./program-3 5 /bin/ls /bin/true`, o combinar rutas con argumentos: `./program-3 5 /bin/sleep 5`.
+También se pueden pasar binarios iniciales desde la línea de comandos: `./program-3 5 /usr/bin/ls /bin/true`, o combinar rutas con argumentos: `./program-3 5 /bin/sleep 5`. Para acelerar el reloj de ticks durante las pruebas se compila con `-DDURACION_TICK=1` y se ejecuta con `/tmp/opencode/p3-doc-fast 5`; en la corrida documentada se usó el valor por defecto de 10 s, por lo que todos los mapas muestran `TICK #0`.
 
 ## 8. Cumplimiento del enunciado
 
-- Memoria física con marcos de página: cumplido con un buffer real de 256 marcos de 4096 bytes (1 MiB) reservado con `calloc`.
-- Creación de procesos por bloques y asignación first-fit: cumplido en `agregar_proceso` y `asignar_memoria`.
-- Visualización del estado: cumplido en `mostrar_estado` (modos 1–4) y `mostrar_estado_carga` (modo 5).
-- Liberación y reasignación: cumplido en `liberar_proceso`, que además limpia el contenido de los marcos y recarga los bloques pendientes de los binarios reales.
-- Demostración automática y menú interactivo: cumplidos en `modo_auto` y `modo_menu`.
-- Ejecución real de binarios desde rutas: cumplido con `fork` + `execv(ruta, args)`, con hasta 15 argumentos.
-- Carga efectiva de las páginas del binario: cumplido con `open` + `pread` byte a byte en el buffer físico; cada marco registra su offset y sus bytes, y el comando `v` permite verificarlos (`.ELF`).
-- Tiempo real y tiempo simulado: cumplido con `clock_gettime(CLOCK_MONOTONIC)`: se mide `tiempo_real` hasta `waitpid` y se proyecta un `+t` aleatorio de 200–3000 ms.
-- Descarga al cumplirse el plazo: cumplido en `descargar_procesos`, que espera a que `real + simulado` se complete antes de liberar los marcos.
-- Interfaz no bloqueante: cumplido con `select` (200 ms), `waitpid(WNOHANG)` y los comandos `e`, `v`, `l`, `t`, `q`.
-- Validación de ejecutables: cumplido con `stat` + `S_ISREG` + `access(X_OK)` antes de abrir y ejecutar.
+| Requisito | Estado | Evidencia en el código |
+|---|---|---|
+| Memoria física con marcos de página | Cumplido | `calloc(256, 4096)` en `sistema_init` (251–276) |
+| Procesos simulados y *first-fit* | Cumplido | `agregar_proceso` (547–577), `asignar_memoria` (383–395) |
+| Tabla de páginas por proceso | Cumplido | `EntradaPagina` (51–55), `insertar_entrada_pagina` (324–346), `liberar_tabla_paginas` (348–369) |
+| Metadatos por marco y mapa 16×16 | Cumplido | `pagina_virtual`, `etiqueta` (74–83), `imprimir_mapa_memoria` (434–473) |
+| Visualización del estado | Cumplido | `mostrar_estado` (476–513) y `mostrar_marco` (516–541) |
+| Liberación y reasignación | Cumplido | `liberar_slot` (579–597), `liberar_proceso` (599–613), `cargar_pendientes` (904–923) |
+| Demo automática y menú | Cumplido | `modo_auto` (766–814), `modo_menu` (699–764) |
+| Ejecución real con `execv` | Cumplido | `fork` + `execv(ruta, args)` en `ejecutar_binario` (986–1057) |
+| Catálogo de ejecutables de `$PATH` | Cumplido | `inicializar_catalogo` (154–206), `catalogo_tiene` (127–135), `archivo_es_elf` (138–151) |
+| Resolución por nombre y ruta completa | Cumplido | `resolver_comando` (209–217), `lanzar_token` (1113–1132), mapa en `imprimir_mapa_memoria` (434–473) |
+| Builtins y consulta `bin <nombre>` | Cumplido | `es_builtin` (236–249) y `listar_coincidencias` (220–233) |
+| Validación ELF | Cumplido | `validar_elf` (843–881): magia `ELFMAG` y tamaño mínimo |
+| Carga atómica | Cumplido | comprobación de marcos y ranura antes de `fork` (1012–1022) |
+| Copia real de páginas | Cumplido | `pread` en `cargar_pagina` (884–901), con `offset`/`bytes` y volcado `.ELF` |
+| Reloj de ticks y vidas aleatorias | Cumplido | `DURACION_TICK`, `duracion_aleatoria` (828–830), `procesar_tick` (1076–1096) |
+| Interfaz no bloqueante | Cumplido | `select` en `modo_fork` (1162–1183) y `waitpid(WNOHANG)` en `reapear_hijos` (1060–1073) |
+| Salida limpia por `SIGINT`/EOF | Cumplido | `manejador_sigint` (107–110), `configurar_senales` (112–124), `terminar_todos` (1099–1110) |
+| Sin fugas de memoria | Cumplido | `liberar_tabla_paginas`, `sistema_limpiar` (278–292) y `sistema_destruir` (294–297) |
 
 ## 9. Conclusión
 
-Los modos 1 a 4 ilustran los conceptos clásicos de paginación: marcos de tamaño fijo, bloques por proceso, first-fit, liberación con reasignación y visualización con colores ANSI. El modo 5 lleva la simulación al terreno real: el buffer de 1 MiB ya no es una idea abstracta sino memoria reservada con `calloc`, cada bloque del binario se lee con `pread` desde su offset y se escribe en el marco correspondiente, y el proceso hijo ejecuta de verdad el archivo con `execv` y sus argumentos.
+La versión final conserva la esencia del programa original —los modos 1–4, la asignación *first-fit*, la visualización con ANSI y la ejecución real con `execv`— y la enriquece con la comparación frente al código de referencia. La tabla de páginas convierte cada marco en una tupla verificable (proceso, página virtual, etiqueta), el mapa 16×16 hace visible la fragmentación y el porcentaje de ocupación, y el volcado del marco 0 demuestra que los bytes copiados son los del ELF original.
 
-La separación entre tiempo real y tiempo simulado es la parte más interesante: el hijo puede terminar en dos décimas de segundo, pero el simulador mantiene sus marcos ocupados hasta que transcurre el plazo `duración aleatoria`. `reapear_hijos` anota el tiempo real sin liberar memoria y `descargar_procesos` libera los marcos solo cuando se cumple `real + simulado`. El volcado hexadecimal del comando `v` cierra el círculo: permite comprobar que los bytes de la memoria del simulador son los del ejecutable, empezando por su cabecera `.ELF`.
+La validación ELF y la carga atómica evitan un modo de fallo sutil del diseño anterior: un binario grande ya no se lanza a medias, porque se comprueban marcos y ranuras antes de `fork`. El reloj de ticks sustituye la espera por un plazo aleatorio en milisegundos por un modelo discreto y legible (10–24 ticks, visibles en la barra `[#---]`), sin perder la medición del tiempo real con `clock_gettime`. Finalmente, `sigaction` con una bandera `volatile sig_atomic_t` garantiza que `Ctrl+C`, EOF y el comando `q` terminen con el mismo camino de limpieza: hijos esperados, tablas liberadas, marcos a `-1` y buffer devuelto al sistema.
 
-## 10. Anexo A - Comandos usados
+La incorporación del catálogo cierra el círculo entre el nombre tecleado y el archivo realmente cargado: `inicializar_catalogo` recorre `$PATH` una sola vez, conserva la primera coincidencia por nombre y `lanzar_token` la reutiliza en cada comando. Los builtins se reconocen antes de buscar en disco, `bin <nombre>` permite inspeccionar el catálogo y la línea `ls -> /usr/bin/ls` del mapa convierte la resolución en algo verificable a simple vista.
+
+## 10. Anexo A — Comandos usados
 
 ```bash
 cd programs
-gcc -O2 -Wall -Wextra -o program-3 program-3.c
-./program-3 3    # demo automática
-./program-3 1    # crear proceso
-./program-3 2    # liberar proceso
-./program-3 4    # menú interactivo
-./program-3 5 /bin/ls /bin/true       # carga real con binarios iniciales
-./program-3 5 /bin/sleep 5            # carga real con argumentos
-./program-3 5                         # modo 5 interactivo: e <ruta> [args], v <marco>, l, t, q
+gcc -O2 -Wall -Wextra -o program-3 program-3.c             # compilación normal
+gcc -O2 -Wall -Wextra -DDURACION_TICK=1 -o program-3-fast program-3.c  # pruebas rápidas
+./program-3 1                         # crear proceso (PID, nombre, bloques)
+./program-3 2                         # liberar proceso (PID)
+./program-3 3                         # demostración automática
+./program-3 4                         # menú interactivo
+./program-3 5 /usr/bin/ls /bin/true   # carga real con binarios iniciales
+./program-3 5 /bin/sleep 5            # ruta absoluta con argumentos
+./program-3 5                         # modo 5: ls, cd, bin ls, e, v, l/mapa, t, q/salir/exit
 
-# Verificar si un archivo es ejecutable antes de lanzarlo
-test -x /bin/ls && echo ejecutable
+# dentro del modo 5
+ls                                    # nombre resuelto desde $PATH a /usr/bin/ls
+cd                                    # builtin: avisa que no tiene ejecutable en disco
+bin ls                                # todas las rutas del catalogo para ls
+e /bin/sleep 5                        # ELF por ruta con argumentos
+/usr/bin/ls                           # ruta absoluta tecleada directamente
+mapa                                  # estado con nombre -> /ruta/completa
+v 0                                   # volcado hexadecimal del marco 0
+t                                     # terminar todos los procesos
+q                                     # salir con limpieza
+
+# prueba documentada en la sección 7
+printf 'ls\ncd\nnoexiste\nbin ls\nt\nq\n' | ./program-3 5
+# reloj acelerado a 1 s por tick
+printf 'ls\n' | ./program-3-fast 5
+test -x /usr/bin/ls && echo ejecutable
+readelf -h /usr/bin/ls | head          # comprobar la magia ELF del volcado
 ```
 
 ## 11. Bitácora de prompts
 
-Prompts usados para llegar al resultado final:
-
 | # | Prompt textual | ¿Sirve? | LLM / Agente |
-|:-:|:-:|:-:|:-:|
-| 1 | **"¿Cómo representar la memoria física en C para simular paginación?"** — Conduce al arreglo `int marcos[TOTAL_FRAMES]` donde `-1` es libre y cualquier otro valor es el PID. | Sí | Gemini |
-| 2 | **"¿Cómo implementar la asignación first-fit en C?"** — Conduce a `asignar_memoria`, que recorre la memoria buscando el primer marco libre y omite los procesos con ruta real. | Sí | Gemini |
-| 3 | **"¿Cómo manejar la liberación de un proceso y reasignar sus marcos a otros?"** — Conduce a `liberar_proceso`, que limpia marcos y bytes, desplaza la cola, reasigna y recarga los bloques pendientes de los binarios reales. | Sí | Gemini |
-| 4 | **"¿Cómo mostrar el estado de la memoria con colores en terminal?"** — Conduce al uso de secuencias ANSI (`\033[32m` para verde, `\033[31m` para rojo, etc.). | Sí | Gemini |
-| 5 | **"¿Cómo hacer que el programa reciba la opción por argumento en vez de un menú?"** — Conduce al uso de `argv[1]` con `atoi` y un `switch` en `main`. | Sí | Gemini |
-| 6 | **"¿Cómo crear una demostración automática que muestre todo el ciclo de vida?"** — Conduce a `modo_auto`, que crea procesos, muestra estado, libera y repite con pausas. | Sí | Gemini |
-| 7 | **"¿Cómo evitar problemas con scanf y el buffer de entrada?"** — Conduce al uso de `fgets` + `atoi` en lugar de `scanf` directo. | Sí | Gemini |
-| 8 | **"¿Cómo validar PIDs duplicados y bloques inválidos antes de agregar un proceso?"** — Conduce a las validaciones en `agregar_proceso` que retornan códigos de error específicos. | Sí | Gemini |
-| 9 | **"El programa 3 con fork debería poder mantener la simulación de procesos en ejecución durante un tiempo aleatorio en ms o s, y mientras ofrecer la interfaz al usuario para mientras 'ejecutar' otro binario de las rutas de archivos ejecutables (si es que es ejecutable)"** — Conduce al modo 5: `fork` + `execv` con argumentos, carga real de cada bloque con `open`/`pread` en un buffer de 1 MiB, medición con `clock_gettime`, proyección de `+t` simulado, descarga de marcos al cumplirse el plazo y menú no bloqueante con `select` y comando `v` para volcar marcos. | Sí | opencode |
+|:-:|---|:-:|---|
+| 1 | Cómo representar la memoria física en C para simular paginación. Conduce al arreglo `int marcos[TOTAL_FRAMES]`, donde `-1` es libre y cualquier otro valor es el PID. | Sí | Gemini |
+| 2 | Cómo implementar la asignación *first-fit* en C. Conduce a `asignar_memoria`, que recorre los marcos y omite los procesos con ruta real. | Sí | Gemini |
+| 3 | Cómo liberar un proceso y reasignar sus marcos a otros. Conduce a `liberar_proceso` y `liberar_slot`, con recarga de páginas pendientes. | Sí | Gemini |
+| 4 | Cómo mostrar el estado de la memoria con colores en terminal. Conduce a las secuencias ANSI (`\033[32m`, `\033[31m`, ...). | Sí | Gemini |
+| 5 | Cómo recibir la opción por argumento en vez de un menú. Conduce a `atoi(argv[1])` y un `switch` en `main`. | Sí | Gemini |
+| 6 | Cómo crear una demostración automática del ciclo de vida. Conduce a `modo_auto`, con pausas de `usleep` y `mostrar_estado` entre pasos. | Sí | Gemini |
+| 7 | Cómo evitar problemas con `scanf` y el buffer de entrada. Conduce a `fgets` + `atoi`. | Sí | Gemini |
+| 8 | Cómo validar PIDs duplicados y bloques inválidos. Conduce a los códigos de error de `agregar_proceso`. | Sí | Gemini |
+| 9 | El programa 3 con fork debe mantener la simulación durante un tiempo aleatorio y ofrecer la interfaz mientras ejecuta otros binarios. Conduce al modo 5 con `fork` + `execv`, carga con `pread` y menú con `select`. | Sí | opencode |
+| 10 | Comparar con el código de referencia entregado e integrar la tabla de páginas, la validación ELF y el mapa 16×16 sin perder `execv`. Conduce a `EntradaPagina`, `validar_elf`, `imprimir_mapa_memoria` y metadatos por marco. | Sí | opencode |
+| 11 | Evitar lanzamientos parciales cuando no alcanzan los marcos. Conduce a `contar_marcos_libres` y al rechazo previo al `fork` en `ejecutar_binario`. | Sí | opencode |
+| 12 | Reemplazar el plazo aleatorio en milisegundos por un reloj de ticks visible y terminar limpio con `Ctrl+C`. Conduce a `DURACION_TICK`, `procesar_tick`, `barra_progreso`, `sigaction` y `terminar_todos`. | Sí | opencode |
+| 13 | Cómo cargar por nombre sin escribir la ruta, como hace un shell. Conduce al catálogo de `$PATH` con `getenv`, `strtok_r`, `opendir`/`readdir` y al filtro `archivo_es_elf`. | Sí | opencode |
+| 14 | Cómo evitar ambigüedad cuando un nombre aparece en varios directorios de `$PATH`. Conduce a `catalogo_tiene`, que conserva el primer `match`, y a `resolver_comando`. | Sí | opencode |
+| 15 | Cómo tratar `cd` y otros comandos internos que no tienen archivo en disco, y cómo mostrar la ruta completa resuelta. Conduce a `es_builtin`, `lanzar_token` y a la línea `ls -> /usr/bin/ls` del mapa. | Sí | opencode |
