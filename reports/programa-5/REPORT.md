@@ -7,7 +7,7 @@
 - Alumno: Dante Castelán Carpinteyro
 - Fecha: 26 de noviembre de 2026
 - Lenguaje: C (gcc 13.3.0, Linux)
-- Estado del reporte: **actualizado al código actual** (`programs/program-5.c`, **509 líneas**, **22 funciones propias**). El programa lee los 1024 bytes completos del superbloque desde el byte 1024, la GDT completa de todos los grupos, localiza el inodo raíz 2, resuelve **todos** sus bloques de datos (árbol de extents recursivo o punteros directos/indirectos) y recorre **todos** los bloques del directorio raíz validando cada entrada.
+- Estado del reporte: **actualizado al código actual** (`programs/program-5.c`, **1016 líneas**, **40 funciones propias**). El programa lee los 1024 bytes completos del superbloque desde el byte 1024, imprime **todos sus campos y un volcado hexadecimal**, la GDT completa de todos los grupos, localiza el inodo raíz 2, resuelve **todos** sus bloques de datos (árbol de extents recursivo o punteros directos/indirectos) y recorre **todos** los bloques del directorio raíz validando cada entrada.
 
 ## 2. Objetivo
 
@@ -72,7 +72,7 @@ Este programa solo acepta la unidad ext4 real, no imagenes.
 
 ## 5. Implementación realizada
 
-Todo el código está en `programs/program-5.c` (509 líneas) y se organiza en **22 funciones propias**: 21 auxiliares `static` y `main`. En lugar de superponer `struct ext2_super_block` sobre la lectura, el programa guarda los bytes crudos en `uint8_t sb[1024]` y decodifica cada campo con `le16()` / `le32()`. Eso permite leer campos de 64 bits (parte alta en `+0x150` y `+0x158`) y descriptores de 64 bytes sin depender de la versión de la cabecera `ext2_fs.h`.
+Todo el código está en `programs/program-5.c` (1016 líneas) y se organiza en **40 funciones propias**: 39 auxiliares `static` y `main`. En lugar de superponer `struct ext2_super_block` sobre la lectura, el programa guarda los bytes crudos en `uint8_t sb[1024]` y decodifica cada campo con `le16()` / `le32()` / `le64()`. Eso permite leer campos de 64 bits y descriptores de 64 bytes sin depender de la versión de la cabecera `ext2_fs.h`.
 
 ### 5.0 Cabeceras, constantes y macros
 
@@ -84,6 +84,7 @@ Todo el código está en `programs/program-5.c` (509 líneas) y se organiza en *
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <ext2fs/ext2_fs.h>
 ```
 
@@ -92,11 +93,12 @@ Todo el código está en `programs/program-5.c` (509 líneas) y se organiza en *
 | `<stdio.h>` | `printf`, `fprintf`, `perror`, `putchar` |
 | `<stdlib.h>` | `malloc`, `free` |
 | `<stdint.h>` | `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` |
-| `<string.h>` | `memcpy` para campos de 16 bytes y nombres |
+| `<string.h>` | `memcpy` para campos de texto y nombres |
 | `<fcntl.h>` | `open` con `O_RDONLY` |
 | `<unistd.h>` | `lseek`, `read`, `close` |
 | `<sys/stat.h>` | `stat` y la macro `S_ISBLK` |
 | `<ext2fs/ext2_fs.h>` | `EXT2_SUPER_MAGIC`, `EXT2_NAME_LEN` y constantes de ext2/ext3/ext4 |
+| `<time.h>` | `gmtime` y `strftime` para las fechas de los campos de tiempo |
 
 ```c
 #define EXT4_SUPERBLOCK_OFFSET 1024U   /* byte donde empieza el superbloque */
@@ -107,12 +109,12 @@ Todo el código está en `programs/program-5.c` (509 líneas) y se organiza en *
 #define TIPO_DESCONOCIDO       0
 ```
 
-Además, con `#ifndef` se definen `EXT4_FEATURE_INCOMPAT_64BIT` (`0x80`), `EXT4_FEATURE_INCOMPAT_EXTENTS` (`0x40`), `EXT4_EXTENTS_FL` (`0x00080000`) y `EXT2_ROOT_INO` (`2`), para que el código no dependa de que la cabecera del sistema los incluya.
+Además, con `#ifndef` se definen `EXT4_FEATURE_INCOMPAT_64BIT` (`0x80`), `EXT4_FEATURE_INCOMPAT_EXTENTS` (`0x40`), `EXT4_EXTENTS_FL` (`0x00080000`) y `EXT2_ROOT_INO` (`2`), entre otras constantes de características, estados y errores, para que el código no dependa de la versión de la cabecera del sistema. Se añade `<time.h>` para `gmtime()`/`strftime()` y las cuatro tablas `flags_compat[]`, `flags_incompat[]`, `flags_ro[]` y `flags_sb[]` traducen las máscaras a nombres.
 
 #### `le16()`
 
 - **Apartado:** 5.1.
-- **Línea:** 32.
+- **Línea:** 191.
 - **Propósito:** decodificar un entero de 16 bits little-endian desde un buffer de bytes.
 - **Parámetros:** `const uint8_t *p`, puntero al byte de menor peso.
 - **Retorno:** `uint16_t`, `p[0] | (p[1] << 8)`.
@@ -121,16 +123,93 @@ Además, con `#ifndef` se definen `EXT4_FEATURE_INCOMPAT_64BIT` (`0x80`), `EXT4_
 #### `le32()`
 
 - **Apartado:** 5.2.
-- **Línea:** 36.
+- **Línea:** 195.
 - **Propósito:** decodificar un entero de 32 bits little-endian desde cuatro bytes consecutivos.
 - **Parámetros:** `const uint8_t *p`, puntero al byte de menor peso.
 - **Retorno:** `uint32_t` con los cuatro bytes desplazados 0, 8, 16 y 24 bits.
 - **Papel concreto:** leer contadores del superbloque, `bg_block_bitmap`/`bg_inode_bitmap`/`bg_inode_table` de la GDT, `ee_start_lo`, punteros indirectos y el campo `inode` de cada entrada de directorio.
 
+#### `le64()`
+
+- **Propósito:** decodificar un entero de 64 bits little-endian desde ocho bytes consecutivos.
+- **Parámetros:** `const uint8_t *p`, puntero al byte de menor peso.
+- **Retorno:** `uint64_t`, `le32(p) | ((uint64_t)le32(p + 4) << 32)`.
+- **Papel concreto:** leer `s_mmp_block`, `s_kbytes_written`, `s_snapshot_r_blocks_count`, `s_first_error_block` y `s_last_error_block`.
+
+#### `campo_u8()`
+
+- **Propósito:** imprimir un campo de 8 bits con nombre y offset.
+- **Parámetros:** `const char *nombre`, `unsigned off`, `uint8_t valor`.
+- **Retorno:** `void`.
+- **Papel concreto:** campos como `s_prealloc_blocks`, `s_encryption_level` o los bytes `hi` de `0x274`–`0x27B`.
+
+#### `campo_u16()`
+
+- **Propósito:** imprimir un campo de 16 bits con nombre y offset.
+- **Parámetros:** `const char *nombre`, `unsigned off`, `uint16_t valor`.
+- **Retorno:** `void`.
+- **Papel concreto:** `s_mnt_count`, `s_inode_size`, `s_desc_size`, `s_encoding`, etc.
+
+#### `campo_i16()`
+
+- **Propósito:** imprimir un campo con signo de 16 bits con nombre y offset.
+- **Parámetros:** `const char *nombre`, `unsigned off`, `int16_t valor`.
+- **Retorno:** `void`.
+- **Papel concreto:** `s_max_mnt_count`, que admite `-1`.
+
+#### `campo_u32()`
+
+- **Propósito:** imprimir un campo de 32 bits con nombre y offset.
+- **Parámetros:** `const char *nombre`, `unsigned off`, `uint32_t valor`.
+- **Retorno:** `void`.
+- **Papel concreto:** la mayoría de los contadores y punteros del superbloque.
+
+#### `campo_u64()`
+
+- **Propósito:** imprimir un campo de 64 bits con nombre y offset.
+- **Parámetros:** `const char *nombre`, `unsigned off`, `uint64_t valor`.
+- **Retorno:** `void`.
+- **Papel concreto:** campos leídos con `le64()`: MMP, escrituras acumuladas, snapshot y bloques de error.
+
+#### `campo_texto()`
+
+- **Propósito:** imprimir un campo de texto del superbloque sin suponer terminador `'\0'`.
+- **Parámetros:** `const char *nombre`, `unsigned off`, `const uint8_t *campo`, `size_t n`.
+- **Retorno:** `void`.
+- **Papel concreto:** sustituye a `imprimir_campo16()` y sirve para longitudes 16, 32 y 64 (`s_volume_name`, `s_last_mounted`, `s_mount_opts`, funciones de error).
+
+#### `campo_hex()`
+
+- **Propósito:** imprimir un arreglo de bytes en hexadecimal separado por espacios.
+- **Parámetros:** `const char *nombre`, `unsigned off`, `const uint8_t *p`, `unsigned n`.
+- **Retorno:** `void`.
+- **Papel concreto:** `s_journal_uuid`, `s_encrypt_algos` y `s_encrypt_pw_salt`.
+
+#### `campo_hex32()`
+
+- **Propósito:** imprimir un arreglo de enteros de 32 bits en hexadecimal.
+- **Parámetros:** `const char *nombre`, `unsigned off`, `const uint8_t *p`, `unsigned n`.
+- **Retorno:** `void`.
+- **Papel concreto:** `s_hash_seed[4]`, `s_jnl_blocks[17]` y `s_backup_bgs[2]`.
+
+#### `campo_tiempo()`
+
+- **Propósito:** imprimir un campo de tiempo como epoch y fecha UTC legible.
+- **Parámetros:** `const char *nombre`, `unsigned off`, `uint64_t epoch`.
+- **Retorno:** `void`.
+- **Papel concreto:** usa `gmtime()` y `strftime("%Y-%m-%d %H:%M:%S")`; combina los bytes `hi` de `0x274`–`0x279` con los timestamps de 32 bits.
+
+#### `campo_flags()`
+
+- **Propósito:** decodificar una máscara de características bit a bit.
+- **Parámetros:** `const char *nombre`, `unsigned off`, `uint32_t valor`, `const struct flag_info *tabla`, `size_t n`.
+- **Retorno:** `void`.
+- **Papel concreto:** imprime el valor en hexadecimal y los nombres de los bits activos; los bits desconocidos se muestran como `0xX`.
+
 #### `direccion_bloque()`
 
-- **Apartado:** 5.3.
-- **Línea:** 42.
+- **Apartado:** 5.14.
+- **Línea:** 358.
 - **Propósito:** convertir un número de bloque en un offset de bytes del dispositivo.
 - **Parámetros:** `uint64_t bloque` y `unsigned block_size`.
 - **Retorno:** `off_t` con `bloque * block_size`, calculado en 64 bits para evitar desbordamientos.
@@ -138,8 +217,8 @@ Además, con `#ifndef` se definen `EXT4_FEATURE_INCOMPAT_64BIT` (`0x80`), `EXT4_
 
 #### `leer_bloque()`
 
-- **Apartado:** 5.4.
-- **Línea:** 47.
+- **Apartado:** 5.15.
+- **Línea:** 363.
 - **Propósito:** leer un bloque completo en un buffer ya reservado.
 - **Parámetros:** `int fd`, `uint64_t bloque`, `unsigned block_size`, `uint8_t *buf`.
 - **Retorno:** `int`, `0` si la lectura es completa, `-1` si falla `lseek` o `read` (se compara el resultado con `(ssize_t)block_size`).
@@ -147,8 +226,8 @@ Además, con `#ifndef` se definen `EXT4_FEATURE_INCOMPAT_64BIT` (`0x80`), `EXT4_
 
 #### `leer_superbloque()`
 
-- **Apartado:** 5.5.
-- **Línea:** 56.
+- **Apartado:** 5.16.
+- **Línea:** 372.
 - **Propósito:** leer los 1024 bytes crudos del superbloque y validar su firma.
 - **Parámetros:** `int fd` y `uint8_t sb[SUPERBLOQUE_BYTES]`.
 - **Retorno:** `int`, `0` si es válido, `-1` si falla la E/S y `-2` si el magic no es `EXT2_SUPER_MAGIC`.
@@ -156,8 +235,8 @@ Además, con `#ifndef` se definen `EXT4_FEATURE_INCOMPAT_64BIT` (`0x80`), `EXT4_
 
 #### `tamano_bloque()`
 
-- **Apartado:** 5.6.
-- **Línea:** 66.
+- **Apartado:** 5.17.
+- **Línea:** 382.
 - **Propósito:** derivar el tamaño de bloque del logaritmo almacenado en el superbloque.
 - **Parámetros:** `const uint8_t sb[SUPERBLOQUE_BYTES]`.
 - **Retorno:** `unsigned`, `1024U << le32(sb + 0x18)`.
@@ -170,66 +249,199 @@ Además, con `#ifndef` se definen `EXT4_FEATURE_INCOMPAT_64BIT` (`0x80`), `EXT4_
 | 2 | 4096 bytes |
 | 3 | 8192 bytes |
 
-En las imágenes verificadas vale `0` (bloques de 1 KiB). Toda conversión de bloque a byte pasa por `direccion_bloque()`.
+En las imágenes verificadas vale `0` o `2` (bloques de 1 KiB o 4 KiB). Toda conversión de bloque a byte pasa por `direccion_bloque()`.
 
 #### `imprimir_uuid()`
 
-- **Apartado:** 5.7.
-- **Línea:** 71.
+- **Apartado:** 5.18.
+- **Línea:** 387.
 - **Propósito:** formatear los 16 bytes del UUID como hexadecimal separado por guiones.
 - **Parámetros:** `const uint8_t sb[SUPERBLOQUE_BYTES]`; el UUID está en `sb + 0x68`.
 - **Retorno:** `void`; escribe en `stdout`.
 - **Papel concreto:** recorre los grupos `{4, 2, 2, 2, 6}` con `printf("%02x")`, inserta `putchar('-')` entre grupos y termina con `putchar('\n')`. Produce, por ejemplo, `5e3875bf-fe6d-4c93-842b-35d42f6958e3`.
 
-#### `imprimir_campo16()`
+#### `nombre_estado()`
 
-- **Apartado:** 5.8.
-- **Línea:** 87.
-- **Propósito:** imprimir un campo de 16 bytes sin suponer que tiene terminador `'\0'`.
-- **Parámetros:** `const uint8_t *campo`, inicio del campo en el superbloque (`+0x78` para `s_volume_name`, `+0x88` para `s_last_mounted`).
+- **Propósito:** traducir `s_state` a texto.
+- **Parámetros:** `uint16_t v`.
+- **Retorno:** `const char *`, `ERROR_FS`, `VALID_FS, limpio` o `desconocido`.
+- **Papel concreto:** usado por `imprimir_superbloque()` en el offset `0x3A`.
+
+#### `nombre_error()`
+
+- **Propósito:** traducir `s_errors` a texto.
+- **Parámetros:** `uint16_t v`.
+- **Retorno:** `const char *`, `CONTINUE`, `REMOUNT_RO`, `PANIC` o `desconocido`.
+- **Papel concreto:** usado en el offset `0x3C`.
+
+#### `nombre_os()`
+
+- **Propósito:** traducir `s_creator_os` a texto.
+- **Parámetros:** `uint32_t v`.
+- **Retorno:** `const char *`, `Linux`, `HURD`, `MASIX`, `FreeBSD`, `Lites` o `desconocido`.
+- **Papel concreto:** usado en el offset `0x48`.
+
+#### `nombre_revision()`
+
+- **Propósito:** traducir `s_rev_level` a texto.
+- **Parámetros:** `uint32_t v`.
+- **Retorno:** `const char *`, `GOOD_OLD_REV`, `DYNAMIC_REV` o `desconocido`.
+- **Papel concreto:** usado en el offset `0x4C`.
+
+#### `nombre_hash()`
+
+- **Propósito:** traducir `s_def_hash_version` a texto.
+- **Parámetros:** `uint8_t v`.
+- **Retorno:** `const char *`, `legacy`, `half_md4`, `tea`, `siphash` o `desconocido`.
+- **Papel concreto:** usado en el offset `0xFC`.
+
+#### `nombre_checksum()`
+
+- **Propósito:** traducir `s_checksum_type` a texto.
+- **Parámetros:** `uint8_t v`.
+- **Retorno:** `const char *`, `ninguno`, `crc32c` o `desconocido`.
+- **Papel concreto:** usado en el offset `0x175`.
+
+#### `campo_reservado()`
+
+- **Propósito:** resumir el arreglo `s_reserved[94]` (94 enteros de 32 bits).
+- **Parámetros:** `const uint8_t sb[SUPERBLOQUE_BYTES]`.
 - **Retorno:** `void`.
-- **Papel concreto:** cuenta hasta 16 bytes o hasta el primero cero, copia con `memcpy` a `char texto[17]`, añade `texto[n] = '\0'` y lo imprime con `%s`. Evita el problema de los campos `__nonstring` de `ext2_fs.h`.
+- **Papel concreto:** cuenta las palabras no nulas y muestra hasta ocho valores; el contenido íntegro queda en el volcado hexadecimal.
 
 #### `imprimir_superbloque()`
 
-- **Apartado:** 5.9.
-- **Línea:** 99.
-- **Propósito:** imprimir el contenido completo de los campos relevantes del superbloque.
+- **Propósito:** imprimir TODOS los campos del superbloque, agrupados por rango de offset.
 - **Parámetros:** `const uint8_t sb[SUPERBLOQUE_BYTES]` y `unsigned block_size`.
 - **Retorno:** `void`.
-- **Papel concreto:** cumple el requisito de "imprimir toda la estructura". Los offsets usados, relativos al byte 1024, son:
+- **Papel concreto:** cinco secciones (`0x000-0x04F`, `0x054-0x0FF`, `0x100-0x1FF`, `0x200-0x2FF`, `0x284-0x3FF`) cubren los ~100 campos de `struct ext2_super_block`, incluidos contadores de 64 bits, máscaras de características decodificadas, tiempos en UTC, journal, cuotas, cifrado, errores, reservado y checksum.
+- **Campos emitidos:**
 
-| Offset | Campo | Tipo | Uso en la impresión |
-|:-:|-------|------|---------------------|
-| `0x00` | `s_inodes_count` | u32 | Total de inodos |
-| `0x04` | `s_blocks_count_lo` | u32 | Total de bloques (parte baja) |
-| `0x08` | `s_r_blocks_count_lo` | u32 | Bloques reservados |
-| `0x0C` | `s_free_blocks_count_lo` | u32 | Bloques libres (parte baja) |
-| `0x10` | `s_free_inodes_count` | u32 | Inodos libres |
-| `0x14` | `s_first_data_block` | u32 | Primer bloque de datos |
-| `0x18` | `s_log_block_size` | u32 | Log2 del tamaño de bloque |
-| `0x20` | `s_blocks_per_group` | u32 | Bloques por grupo |
-| `0x28` | `s_inodes_per_group` | u32 | Inodos por grupo |
-| `0x2C` / `0x30` | `s_mtime` / `s_wtime` | u32 | Último montaje / última escritura |
-| `0x34` / `0x36` | `s_mnt_count` / `s_max_mnt_count` | u16 | Número de montajes |
-| `0x38` | `s_magic` | u16 | `0xEF53` |
-| `0x3A` / `0x3C` / `0x3E` | `s_state` / `s_errors` / `s_minor_rev_level` | u16 | Estado, errores, revisión menor |
-| `0x40` / `0x44` / `0x48` | `s_lastcheck` / `s_checkinterval` / `s_creator_os` | u32 | Verificación y creador |
-| `0x4C` / `0x54` / `0x58` / `0x5A` | `s_rev_level` / `s_first_ino` / `s_inode_size` / `s_block_group_nr` | u32/u16/u16/u16 | Revisión y geometría de inodos |
-| `0x5C` / `0x60` / `0x64` | `s_feature_compat` / `s_feature_incompat` / `s_feature_ro_compat` | u32 | Características; en `0x60` se comprueban `64BIT` y `EXTENTS` |
-| `0x68` | `s_uuid[16]` | u8[16] | UUID (lo formatea `imprimir_uuid()`) |
-| `0x78` / `0x88` | `s_volume_name` / `s_last_mounted` | char[16]/char[64] | Se imprimen con `imprimir_campo16()` |
-| `0xE0` / `0xE4` | `s_journal_inum` / `s_journal_dev` | u32 | Journal |
-| `0x150` / `0x158` | `s_blocks_count_hi` / `s_free_blocks_count_hi` | u32 | Parte alta de los contadores de 64 bits |
-| `0xFE` | `s_desc_size` | u16 | Tamaño de descriptor (si `64BIT`) |
-| `0x160` | `s_flags` | u32 | Flags del superbloque |
+| Offset | Campo | Tipo |
+|:--|:--|:--|
+| `0x000` | `s_inodes_count` | u32 |
+| `0x004` | `s_blocks_count` | u32 |
+| `0x008` | `s_r_blocks_count` | u32 |
+| `0x00C` | `s_free_blocks_count` | u32 |
+| `0x010` | `s_free_inodes_count` | u32 |
+| `0x014` | `s_first_data_block` | u32 |
+| `0x018` | `s_log_block_size` | u32 |
+| `0x01C` | `s_log_cluster_size` | u32 |
+| `0x020` | `s_blocks_per_group` | u32 |
+| `0x024` | `s_clusters_per_group` | u32 |
+| `0x028` | `s_inodes_per_group` | u32 |
+| `0x02C` | `s_mtime` | u32+u8 |
+| `0x030` | `s_wtime` | u32+u8 |
+| `0x034` | `s_mnt_count` | u16 |
+| `0x036` | `s_max_mnt_count` | i16 |
+| `0x03E` | `s_minor_rev_level` | u16 |
+| `0x040` | `s_lastcheck` | u32+u8 |
+| `0x044` | `s_checkinterval` | u32 |
+| `0x050` | `s_def_resuid` | u16 |
+| `0x052` | `s_def_resgid` | u16 |
+| `0x054` | `s_first_ino` | u32 |
+| `0x058` | `s_inode_size` | u16 |
+| `0x05A` | `s_block_group_nr` | u16 |
+| `0x05C` | `s_feature_compat` | u32 |
+| `0x060` | `s_feature_incompat` | u32 |
+| `0x064` | `s_feature_ro_compat` | u32 |
+| `0x078` | `s_volume_name[16]` | texto |
+| `0x088` | `s_last_mounted[64]` | texto |
+| `0x0C8` | `s_algorithm_usage_bitmap` | u32 |
+| `0x0CC` | `s_prealloc_blocks` | u8 |
+| `0x0CD` | `s_prealloc_dir_blocks` | u8 |
+| `0x0CE` | `s_reserved_gdt_blocks` | u16 |
+| `0x0D0` | `s_journal_uuid[16]` | u8[] |
+| `0x0E0` | `s_journal_inum` | u32 |
+| `0x0E4` | `s_journal_dev` | u32 |
+| `0x0E8` | `s_last_orphan` | u32 |
+| `0x0EC` | `s_hash_seed[4]` | u32[] |
+| `0x0FD` | `s_jnl_backup_type` | u8 |
+| `0x0FE` | `s_desc_size` | u16 |
+| `0x100` | `s_default_mount_opts` | u32 |
+| `0x104` | `s_first_meta_bg` | u32 |
+| `0x108` | `s_mkfs_time` | u32+u8 |
+| `0x10C` | `s_jnl_blocks[17]` | u32[] |
+| `0x150` | `s_blocks_count_hi` | u32 |
+| `0x154` | `s_r_blocks_count_hi` | u32 |
+| `0x158` | `s_free_blocks_hi` | u32 |
+| `0x15C` | `s_min_extra_isize` | u16 |
+| `0x15E` | `s_want_extra_isize` | u16 |
+| `0x160` | `s_flags` | u32 |
+| `0x162` | `s_raid_stride` | u16 |
+| `0x164` | `s_mmp_update_interval` | u16 |
+| `0x166` | `s_mmp_block` | u64 |
+| `0x170` | `s_raid_stripe_width` | u32 |
+| `0x174` | `s_log_groups_per_flex` | u8 |
+| `0x176` | `s_encryption_level` | u8 |
+| `0x177` | `s_reserved_pad` | u8 |
+| `0x178` | `s_kbytes_written` | u64 |
+| `0x180` | `s_snapshot_inum` | u32 |
+| `0x184` | `s_snapshot_id` | u32 |
+| `0x188` | `s_snapshot_r_blocks_count` | u64 |
+| `0x190` | `s_snapshot_list` | u32 |
+| `0x194` | `s_error_count` | u32 |
+| `0x198` | `s_first_error_time` | u32+u8 |
+| `0x19C` | `s_first_error_ino` | u32 |
+| `0x1A0` | `s_first_error_block` | u64 |
+| `0x1A8` | `s_first_error_func[32]` | texto |
+| `0x1C8` | `s_first_error_line` | u32 |
+| `0x1CC` | `s_last_error_time` | u32+u8 |
+| `0x1D0` | `s_last_error_ino` | u32 |
+| `0x1D4` | `s_last_error_line` | u32 |
+| `0x1D8` | `s_last_error_block` | u64 |
+| `0x1E0` | `s_last_error_func[32]` | texto |
+| `0x200` | `s_mount_opts[64]` | texto |
+| `0x240` | `s_usr_quota_inum` | u32 |
+| `0x244` | `s_grp_quota_inum` | u32 |
+| `0x248` | `s_overhead_clusters` | u32 |
+| `0x24C` | `s_backup_bgs[2]` | u32[] |
+| `0x254` | `s_encrypt_algos[4]` | u8[] |
+| `0x258` | `s_encrypt_pw_salt[16]` | u8[] |
+| `0x268` | `s_lpf_ino` | u32 |
+| `0x26C` | `s_prj_quota_inum` | u32 |
+| `0x270` | `s_checksum_seed` | u32 |
+| `0x274` | `s_wtime_hi` | u8 |
+| `0x275` | `s_mtime_hi` | u8 |
+| `0x276` | `s_mkfs_time_hi` | u8 |
+| `0x277` | `s_lastcheck_hi` | u8 |
+| `0x278` | `s_first_error_time_hi` | u8 |
+| `0x279` | `s_last_error_time_hi` | u8 |
+| `0x27A` | `s_first_error_errcode` | u8 |
+| `0x27B` | `s_last_error_errcode` | u8 |
+| `0x27C` | `s_encoding` | u16 |
+| `0x27E` | `s_encoding_flags` | u16 |
+| `0x280` | `s_orphan_file_inum` | u32 |
+| `0x3FC` | `s_checksum` | u32 |
+| `0x038` | `s_magic` | u16 |
+| `0x03A` | `s_state` | u16 |
+| `0x03C` | `s_errors` | u16 |
+| `0x048` | `s_creator_os` | u32 |
+| `0x04C` | `s_rev_level` | u32 |
+| `0x068` | `s_uuid[16]` | u8[16] |
+| `0x0FC` | `s_def_hash_version` | u8 |
+| `0x175` | `s_checksum_type` | u8 |
+| `0x284` | `s_reserved[94]` | u32[94] |
+| `0x3FC` | `s_checksum` | u32 |
+| `0x004+0x150` | `s_blocks_count total` | u64 (derivado) |
+| `0x008+0x154` | `s_r_blocks_count total` | u64 (derivado) |
+| `0x00C+0x158` | `s_free_blocks_count total` | u64 (derivado) |
+| `0x018` | `-> tamaño de bloque` | derivado |
+| `0x01C` | `-> tamaño de cluster` | derivado |
+| `0x0FE` | `-> descriptor efectivo` | derivado |
+|:--|:--|:--|
 
-Cuando `le32(sb + 0x150)` no es cero, los totales de 32 bits se amplían a 64 con `bloques |= le32(sb+0x150) << 32` y `libres |= le32(sb+0x158) << 32`. La impresión declara explícitamente `64BIT=si/no` y `EXTENTS=si/no` según `s_feature_incompat`.
+#### `imprimir_dump_superbloque()`
+
+- **Propósito:** volcar los 1024 bytes completos del superbloque.
+- **Parámetros:** `const uint8_t sb[SUPERBLOQUE_BYTES]`.
+- **Retorno:** `void`.
+- **Papel concreto:** 64 líneas con `offset`, 16 bytes en hexadecimal y su representación ASCII, de modo que también se vean los bytes de relleno.
 
 #### `numero_grupos()`
 
-- **Apartado:** 5.10.
-- **Línea:** 150.
+- **Apartado:** 5.28.
+- **Línea:** 656.
 - **Propósito:** calcular el número de descriptores de grupo.
 - **Parámetros:** `const uint8_t sb[SUPERBLOQUE_BYTES]`.
 - **Retorno:** `unsigned`, `ceil((bloques - s_first_data_block) / s_blocks_per_group)`, o `1` si `s_blocks_per_group` fuera cero.
@@ -237,8 +449,8 @@ Cuando `le32(sb + 0x150)` no es cero, los totales de 32 bits se amplían a 64 co
 
 #### `tamano_descriptor()`
 
-- **Apartado:** 5.11.
-- **Línea:** 161.
+- **Apartado:** 5.29.
+- **Línea:** 667.
 - **Propósito:** decidir el tamaño de cada entrada de la GDT.
 - **Parámetros:** `const uint8_t sb[SUPERBLOQUE_BYTES]`.
 - **Retorno:** `unsigned`: `s_desc_size` (`+0xFE`) si `64BIT` está activo y el valor es al menos 32; si no, `DESC_SIZE_LEGACY` (32).
@@ -246,8 +458,8 @@ Cuando `le32(sb + 0x150)` no es cero, los totales de 32 bits se amplían a 64 co
 
 #### `direccion_gdt()`
 
-- **Apartado:** 5.12.
-- **Línea:** 169.
+- **Apartado:** 5.30.
+- **Línea:** 675.
 - **Propósito:** localizar el bloque de inicio de la GDT.
 - **Parámetros:** `const uint8_t sb[SUPERBLOQUE_BYTES]`.
 - **Retorno:** `uint64_t` con `le32(sb + 0x14) + 1`, es decir **`s_first_data_block + 1` en bloques**.
@@ -255,8 +467,8 @@ Cuando `le32(sb + 0x150)` no es cero, los totales de 32 bits se amplían a 64 co
 
 #### `bloques_tabla_inodos()`
 
-- **Apartado:** 5.13.
-- **Línea:** 174.
+- **Apartado:** 5.31.
+- **Línea:** 680.
 - **Propósito:** calcular cuántos bloques ocupa la tabla de inodos de un grupo.
 - **Parámetros:** `const uint8_t sb[SUPERBLOQUE_BYTES]` y `unsigned grupo`.
 - **Retorno:** `uint64_t` con `(inodos * inode_size + block_size - 1) / block_size`, recortando `inodos` al número real si es el último grupo.
@@ -264,8 +476,8 @@ Cuando `le32(sb + 0x150)` no es cero, los totales de 32 bits se amplían a 64 co
 
 #### `leer_gdt()`
 
-- **Apartado:** 5.14.
-- **Línea:** 190.
+- **Apartado:** 5.32.
+- **Línea:** 696.
 - **Propósito:** leer la GDT completa e imprimir la dirección de cada sección de cada grupo.
 - **Parámetros:** `int fd`, `const uint8_t sb[SUPERBLOQUE_BYTES]`, `unsigned block_size`, `uint8_t **tabla` (buffer de salida), `unsigned *num_grupos` y `unsigned *desc_size`.
 - **Retorno:** `int`, `0` si se leyeron todos los descriptores, `-1` si falla `malloc`, `lseek` o `read`.
@@ -290,8 +502,8 @@ El código aplica la parte alta solo cuando `desc == 64`, tal como exige la cara
 
 #### `direccion_inodo()`
 
-- **Apartado:** 5.15.
-- **Línea:** 257.
+- **Apartado:** 5.33.
+- **Línea:** 763.
 - **Propósito:** convertir un número de inodo en un offset de bytes del dispositivo.
 - **Parámetros:** `const uint8_t sb[SUPERBLOQUE_BYTES]`, `const uint8_t *desc` (GDT completa), `unsigned desc_size` y `uint32_t ino`.
 - **Retorno:** `uint64_t` con el offset en bytes del inodo.
@@ -309,8 +521,8 @@ Los inodos se numeran desde 1, por eso se resta 1. El `stride` `desc_size` garan
 
 #### `leer_inodo()`
 
-- **Apartado:** 5.16.
-- **Línea:** 274.
+- **Apartado:** 5.34.
+- **Línea:** 780.
 - **Propósito:** leer un inodo desde su offset en disco.
 - **Parámetros:** `int fd`, `sb`, `const uint8_t *gdt`, `unsigned desc_size`, `uint32_t ino` y `uint8_t inodo[256]`.
 - **Retorno:** `int`, `0` si se leyó, `-1` si falla `lseek` o `read`.
@@ -318,8 +530,8 @@ Los inodos se numeran desde 1, por eso se resta 1. El `stride` `desc_size` garan
 
 #### `recorrer_extents()`
 
-- **Apartado:** 5.17.
-- **Línea:** 290.
+- **Apartado:** 5.35.
+- **Línea:** 796.
 - **Propósito:** recorrer **recursivamente** el árbol de extents y acumular todos los bloques físicos.
 - **Parámetros:** `int fd`, `const uint8_t *nodo` (nodo actual), `unsigned block_size`, `uint32_t *salida` (array de bloques), `int *n` (contador acumulado) e `int max` (tope).
 - **Retorno:** `void`; actualiza `salida` y `*n` por referencia.
@@ -338,8 +550,8 @@ Este recorrido es el que permite manejar el directorio raíz grande verificado: 
 
 #### `agregar_indirectos()`
 
-- **Apartado:** 5.18.
-- **Línea:** 325.
+- **Apartado:** 5.36.
+- **Línea:** 831.
 - **Propósito:** agregar los punteros de una tabla indirecta simple a la lista de bloques.
 - **Parámetros:** `int fd`, `uint32_t bloque_indirecto`, `unsigned block_size`, `uint32_t *salida`, `int *n` e `int max`.
 - **Retorno:** `void`.
@@ -347,8 +559,8 @@ Este recorrido es el que permite manejar el directorio raíz grande verificado: 
 
 #### `resolver_bloques()`
 
-- **Apartado:** 5.19.
-- **Línea:** 342.
+- **Apartado:** 5.37.
+- **Línea:** 848.
 - **Propósito:** obtener la lista completa de bloques de datos del inodo raíz.
 - **Parámetros:** `int fd`, `const uint8_t sb[SUPERBLOQUE_BYTES]`, `const uint8_t inodo[256]`, `unsigned block_size`, `uint32_t *salida` e `int max`.
 - **Retorno:** `int` con la cantidad de bloques resueltos.
@@ -363,8 +575,8 @@ Así, el directorio raíz puede estar en un solo extent, en muchos extents repar
 
 #### `nombre_tipo()`
 
-- **Apartado:** 5.20.
-- **Línea:** 376.
+- **Apartado:** 5.38.
+- **Línea:** 882.
 - **Propósito:** traducir el byte `file_type` de una entrada de directorio a una cadena legible.
 - **Parámetros:** `uint8_t tipo`, leído del byte `+7` de la entrada.
 - **Retorno:** `const char *`: `file` (1), `dir` (2), `chrdev` (3), `blkdev` (4), `fifo` (5), `sock` (6), `symlink` (7) y `unknown` en cualquier otro caso.
@@ -372,8 +584,8 @@ Así, el directorio raíz puede estar en un solo extent, en muchos extents repar
 
 #### `imprimir_directorio()`
 
-- **Apartado:** 5.21.
-- **Línea:** 390.
+- **Apartado:** 5.39.
+- **Línea:** 896.
 - **Propósito:** recorrer **todos** los bloques del directorio raíz e imprimir cada entrada, sin `opendir()` ni `readdir()`.
 - **Parámetros:** `int fd`, `unsigned block_size`, `const uint32_t *bloques` (lista devuelta por `resolver_bloques()`) e `int total` (cantidad de bloques).
 - **Retorno:** `void`.
@@ -391,12 +603,12 @@ La función valida `rec_len >= 8` y `pos + rec_len <= block_size`; si `inode != 
 
 #### `main()`
 
-- **Apartado:** 5.22.
-- **Línea:** 434.
+- **Apartado:** 5.40.
+- **Línea:** 940.
 - **Propósito:** validar la entrada, abrir la unidad y coordinar todas las etapas de lectura.
 - **Parámetros:** `int argc` y `char *argv[]`; la ruta de la unidad es `argv[1]`.
 - **Retorno:** `int`, `0` si termina correctamente y `1` ante un error de argumento, validación o E/S.
-- **Papel concreto:** secuencia completa:
+- **Papel concreto:** valida que el argumento sea una unidad de bloque, abre en solo lectura, imprime el superbloque y su volcado, localiza la GDT y el inodo raíz, resuelve sus bloques y recorre el directorio.
 
 1. Si `argc < 2`, imprime el uso en `stderr` con `fprintf` y devuelve `1`.
 2. `stat(device, &st)`; si falla, `perror` y `1`.
@@ -409,7 +621,7 @@ La función valida `rec_len >= 8` y `pos + rec_len <= block_size`; si `inode != 
 9. `resolver_bloques()` e `imprimir_directorio()` si hay bloques.
 10. `free(gdt)`, `close(fd)` y `0`.
 
-### 5.23 Funciones del sistema utilizadas
+### 5.41 Funciones del sistema utilizadas
 
 Se listan las trece funciones o macros nativos presentes en el código, con la cabecera que las declara y su uso concreto.
 
@@ -460,7 +672,7 @@ Se listan las trece funciones o macros nativos presentes en el código, con la c
 - **Propósito:** copiar `n` bytes de un buffer a otro.
 - **Parámetros:** `void *destino`, `const void *origen` y `size_t n`.
 - **Retorno:** puntero al destino.
-- **Uso concreto:** copiar hasta 16 bytes en `imprimir_campo16()` y copiar el nombre de cada entrada (longitud `name_len`) en `imprimir_directorio()`.
+- **Uso concreto:** copiar hasta 64 bytes en `campo_texto()` y copiar el nombre de cada entrada (longitud `name_len`) en `imprimir_directorio()`.
 
 #### `open`
 - **Cabecera:** `<fcntl.h>`.
@@ -504,38 +716,72 @@ Se listan las trece funciones o macros nativos presentes en el código, con la c
 - **Retorno:** `int`, `0` si la consulta tiene éxito y `-1` si la ruta no existe o no es accesible.
 - **Uso concreto:** en `main()` valida la ruta indicada antes de aplicar `S_ISBLK` y abrir el dispositivo.
 
-### 5.24 Funciones auxiliares (propias) — resumen
+#### `gmtime()`
+
+- **Línea:** 328.
+- **Propósito:** convertir un `time_t` en `struct tm` en hora UTC.
+- **Parámetros:** `const time_t *timer`.
+- **Retorno:** `struct tm *` estático, o `NULL` si falla.
+- **Papel concreto:** usado por `campo_tiempo()` para formatear los timestamps del superbloque.
+
+#### `strftime()`
+
+- **Línea:** 330.
+- **Propósito:** formatear una `struct tm` como cadena.
+- **Parámetros:** `char *s`, `size_t maxsize`, `const char *format`, `const struct tm *timptr`.
+- **Retorno:** `size_t`, número de bytes escritos.
+- **Papel concreto:** produce `YYYY-MM-DD HH:MM:SS` para `campo_tiempo()`.
+
+### 5.42 Funciones auxiliares (propias) — resumen
 
 | # | Función | Línea | Papel en una frase |
 |:-:|---------|:-:|--------------------|
-| 1 | `le16()` | 32 | Lee un `u16` little-endian. |
-| 2 | `le32()` | 36 | Lee un `u32` little-endian. |
-| 3 | `direccion_bloque()` | 42 | Convierte bloque a byte (`bloque * block_size`). |
-| 4 | `leer_bloque()` | 47 | Lee un bloque completo en un buffer. |
-| 5 | `leer_superbloque()` | 56 | Lee 1024 B desde el byte 1024 y valida el magic. |
-| 6 | `tamano_bloque()` | 66 | Calcula `1024 << s_log_block_size`. |
-| 7 | `imprimir_uuid()` | 71 | Formatea el UUID en grupos 4-2-2-2-6. |
-| 8 | `imprimir_campo16()` | 87 | Imprime campos de 16 bytes sin terminador garantizado. |
-| 9 | `imprimir_superbloque()` | 99 | Imprime todos los campos del superbloque. |
-| 10 | `numero_grupos()` | 150 | Calcula cuántos grupos hay. |
-| 11 | `tamano_descriptor()` | 161 | Elige 32 o `s_desc_size` (64). |
-| 12 | `direccion_gdt()` | 169 | Devuelve `s_first_data_block + 1` en bloques. |
-| 13 | `bloques_tabla_inodos()` | 174 | Bloques que ocupa la tabla de inodos de un grupo. |
-| 14 | `leer_gdt()` | 190 | Lee toda la GDT e imprime las direcciones por grupo. |
-| 15 | `direccion_inodo()` | 257 | Convierte un número de inodo a offset de bytes. |
-| 16 | `leer_inodo()` | 274 | Lee el inodo (raíz) desde el disco. |
-| 17 | `recorrer_extents()` | 290 | Recorre el árbol de extents de forma recursiva. |
-| 18 | `agregar_indirectos()` | 325 | Agrega punteros de una tabla indirecta. |
-| 19 | `resolver_bloques()` | 342 | Resuelve todos los bloques del inodo. |
-| 20 | `nombre_tipo()` | 376 | Traduce `file_type` a texto. |
-| 21 | `imprimir_directorio()` | 390 | Recorre todos los bloques del directorio e imprime entradas. |
-| 22 | `main()` | 434 | Valida, abre, coordina y libera recursos. |
+| 1 | `le16()` | 191 | Lee un `u16` little-endian. |
+| 2 | `le32()` | 195 | Lee un `u32` little-endian. |
+| 3 | `le64()` | 200 | Lee un `u64` little-endian (dos `le32`). |
+| 4 | `campo_u8()` | 274 | Imprime un campo `u8` con su offset. |
+| 5 | `campo_u16()` | 278 | Imprime un campo `u16` con su offset. |
+| 6 | `campo_i16()` | 282 | Imprime un campo `i16` con su offset. |
+| 7 | `campo_u32()` | 286 | Imprime un campo `u32` con su offset. |
+| 8 | `campo_u64()` | 290 | Imprime un campo `u64` con su offset. |
+| 9 | `campo_texto()` | 294 | Imprime un campo de texto con longitud maxima. |
+| 10 | `campo_hex()` | 307 | Imprime un arreglo de bytes en hexadecimal. |
+| 11 | `campo_hex32()` | 316 | Imprime un arreglo de `u32` en hexadecimal. |
+| 12 | `campo_tiempo()` | 325 | Imprime epoch y fecha UTC de un campo de tiempo. |
+| 13 | `campo_flags()` | 337 | Decodifica una mascara de bits a nombres. |
+| 14 | `direccion_bloque()` | 358 | Convierte bloque a byte (`bloque * block_size`). |
+| 15 | `leer_bloque()` | 363 | Lee un bloque completo en un buffer. |
+| 16 | `leer_superbloque()` | 372 | Lee 1024 B desde el byte 1024 y valida el magic. |
+| 17 | `tamano_bloque()` | 382 | Calcula `1024 << s_log_block_size`. |
+| 18 | `imprimir_uuid()` | 387 | Formatea el UUID en grupos 4-2-2-2-6. |
+| 19 | `nombre_estado()` | 403 | Traduce `s_state` a texto. |
+| 20 | `nombre_error()` | 411 | Traduce `s_errors` a texto. |
+| 21 | `nombre_os()` | 420 | Traduce `s_creator_os` a texto. |
+| 22 | `nombre_revision()` | 431 | Traduce `s_rev_level` a texto. |
+| 23 | `nombre_hash()` | 439 | Traduce `s_def_hash_version` a texto. |
+| 24 | `nombre_checksum()` | 449 | Traduce `s_checksum_type` a texto. |
+| 25 | `campo_reservado()` | 458 | Resume los 94 enteros de `s_reserved`. |
+| 26 | `imprimir_superbloque()` | 483 | Imprime los ~100 campos del superbloque agrupados por offset. |
+| 27 | `imprimir_dump_superbloque()` | 636 | Vuelca los 1024 bytes en hexadecimal y ASCII. |
+| 28 | `numero_grupos()` | 656 | Calcula cuantos grupos hay. |
+| 29 | `tamano_descriptor()` | 667 | Elige 32 o `s_desc_size` (64). |
+| 30 | `direccion_gdt()` | 675 | Devuelve `s_first_data_block + 1` en bloques. |
+| 31 | `bloques_tabla_inodos()` | 680 | Bloques que ocupa la tabla de inodos de un grupo. |
+| 32 | `leer_gdt()` | 696 | Lee toda la GDT e imprime las direcciones por grupo. |
+| 33 | `direccion_inodo()` | 763 | Convierte un numero de inodo a offset de bytes. |
+| 34 | `leer_inodo()` | 780 | Lee el inodo (raiz) desde el disco. |
+| 35 | `recorrer_extents()` | 796 | Recorre el arbol de extents de forma recursiva. |
+| 36 | `agregar_indirectos()` | 831 | Agrega punteros de una tabla indirecta. |
+| 37 | `resolver_bloques()` | 848 | Resuelve todos los bloques del inodo. |
+| 38 | `nombre_tipo()` | 882 | Traduce `file_type` a texto. |
+| 39 | `imprimir_directorio()` | 896 | Recorre todos los bloques del directorio e imprime entradas. |
+| 40 | `main()` | 940 | Valida, abre, imprime el superbloque y coordina el recorrido. |
 
 ## 6. Alcance y suposiciones reales
 
 El programa realiza la lectura completa descrita en el objetivo: superbloque, GDT de todos los grupos, inodo raíz, todos sus bloques de datos y todas las entradas del directorio. Aun así, hay suposiciones concretas que conviene explicar en una defensa:
 
-- **Endianness fijo:** `le16()` y `le32()` decodifican little-endian de forma explícita. Es el formato en disco de ext2/ext3/ext4 y coincide con x86_64; en una arquitectura big-endian estas funciones seguirían siendo correctas porque no interpretan la estructura del host.
+- **Endianness fijo:** `le16()`, `le32()` y `le64()` decodifican little-endian de forma explícita. Es el formato en disco de ext2/ext3/ext4 y coincide con x86_64; en una arquitectura big-endian estas funciones seguirían siendo correctas porque no interpretan la estructura del host.
 - **Tamaño de bloque:** los buffers auxiliares son de 4096 bytes, por lo que el código admite bloques de hasta 4 KiB. El superbloque se lee siempre en 1024 bytes crudos, posición fija independiente del tamaño de bloque.
 - **Bitmaps y tabla de inodos:** no se asume un solo bloque de bitmap. Las direcciones de block bitmap, inode bitmap e inode table se leen de cada descriptor de la GDT (con parte alta si el descriptor mide 64 bytes). El inicio de los data blocks se calcula desde la GDT como `bg_inode_table + bloques_tabla_inodos(grupo)`, y el final se limita al último bloque del grupo y al total de bloques del sistema de archivos.
 - **Descriptores:** el `stride` de la GDT es `s_desc_size` cuando la característica `64BIT` está activa (64 bytes en los sistemas verificados) y 32 bytes en caso contrario; los campos altos `bg_*_hi` se combinan con los bajos solo en el formato de 64 bytes.
@@ -566,7 +812,8 @@ flowchart TD
     M --> N{"magic y lectura validos"}
     N -->|"No"| O["Error no ext, close y return 1"]
     N -->|"Si"| P["tamano_bloque e imprimir_superbloque"]
-    P --> Q["leer_gdt: numero_grupos, tamano_descriptor y malloc"]
+    P --> P2["imprimir_dump_superbloque: 1024 B en hexadecimal y ASCII"]
+    P2 --> Q["leer_gdt: numero_grupos, tamano_descriptor y malloc"]
     Q --> R["Lectura de TODOS los bloques de la GDT"]
     R --> S{"GDT leida"}
     S -->|"No"| T["perror, close y return 1"]
@@ -637,7 +884,7 @@ flowchart TD
 
 ### 8.1 Contexto de la verificación
 
-No hubo acceso al dispositivo real `/dev/nvme0n1p1`: el usuario no pertenece al grupo `disk` y no es posible usar `sudo` sin contraseña. Para verificar el programa se crearon imágenes ext4 reales con `mke2fs` y se cotejaron sus campos con `dumpe2fs` (y el árbol de extents del inodo raíz con `debugfs`). El ejecutable desplegado exige una unidad de bloque; para correrlo sobre imágenes se empleó una copia de prueba con la comprobación `S_ISBLK` sustituida, sin modificar `programs/program-5.c`. Para ejecutar sobre la unidad real basta:
+No hubo acceso al dispositivo real `/dev/nvme0n1p1`: el usuario no pertenece al grupo `disk` y no es posible usar `sudo` sin contraseña. Para verificar el programa se crearon imágenes ext4 reales con `mke2fs` y se cotejaron sus campos con `dumpe2fs` (y el árbol de extents del inodo raíz con `debugfs`). El ejecutable desplegado exige una unidad de bloque; para correrlo sobre imágenes se empleó una copia de prueba con la comprobación `S_ISBLK` sustituida, sin modificar `programs/program-5.c`. Las capturas y la tabla de las secciones 8.2 a 8.4 corresponden a la versión anterior del programa (salida resumida del superbloque); la salida actual, con todos los campos y el volcado crudo, se muestra en la sección 8.5. Para ejecutar sobre la unidad real basta:
 
 ```bash
 sudo /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-5 /dev/nvme0n1p1
@@ -858,13 +1105,229 @@ Comparación campo por campo con la salida del programa:
 
 La captura `p5out.txt` se tomó antes de crear los archivos de prueba, por eso muestra 56021 bloques libres y 16371 inodos libres; los demás campos (UUID, totales, geometría y direcciones del grupo 0) son idénticos a los de la imagen final. El offset del inodo raíz también cuadra: `275 * 1024 + 1 * 256 = 281856`, exactamente el valor impreso.
 
+### 8.5 Imagen ext4 de 4 KiB por bloque: superbloque completo y volcado
+
+Imagen creada con `mke2fs -t ext4 -F -O ^64bit p5ext4.img` (64 MiB). Salida real capturada en `/tmp/opencode/p5_final_out.txt`; los campos coinciden con `dumpe2fs -h p5ext4.img` (inodos 16384, bloques 16384, reservados 819, libres 14323, UUID, features, hash seed y checksum `0x41800cfe`). El volcado coincide con `xxd -s 1024 -l 1024 p5ext4.img`.
+
+```text
+
+--- SUPERBLOQUE COMPLETO (1024 bytes, 0x000-0x3FF) ---
+
+[0x000-0x04F] Contadores y campos basicos
+  s_inodes_count                 [@0x000] : 16384
+  s_blocks_count                 [@0x004] : 16384
+  s_r_blocks_count               [@0x008] : 819
+  s_free_blocks_count            [@0x00C] : 14323
+  s_free_inodes_count            [@0x010] : 16373
+  s_first_data_block             [@0x014] : 0
+  s_log_block_size               [@0x018] : 2
+  -> tamano de bloque            [@0x018] : 4096 bytes
+  s_log_cluster_size             [@0x01C] : 2
+  -> tamano de cluster           [@0x01C] : 4096 bytes
+  s_blocks_per_group             [@0x020] : 32768
+  s_clusters_per_group           [@0x024] : 32768
+  s_inodes_per_group             [@0x028] : 16384
+  s_mtime                        [@0x02C] : 0 (1970-01-01 00:00:00 UTC)
+  s_wtime                        [@0x030] : 1795804372 (2026-11-27 18:32:52 UTC)
+  s_mnt_count                    [@0x034] : 0
+  s_max_mnt_count                [@0x036] : -1
+  s_magic                        [@0x038] : 0xEF53 (EXT2/3/4)
+  s_state                        [@0x03A] : 0x0001 (VALID_FS, limpio)
+  s_errors                       [@0x03C] : 1 (CONTINUE)
+  s_minor_rev_level              [@0x03E] : 0
+  s_lastcheck                    [@0x040] : 1795804372 (2026-11-27 18:32:52 UTC)
+  s_checkinterval                [@0x044] : 0
+  s_creator_os                   [@0x048] : 0 (Linux)
+  s_rev_level                    [@0x04C] : 1 (DYNAMIC_REV)
+  s_def_resuid                   [@0x050] : 0
+  s_def_resgid                   [@0x052] : 0
+
+[0x054-0x0FF] Inodos, caracteristicas y diario
+  s_first_ino                    [@0x054] : 11
+  s_inode_size                   [@0x058] : 256
+  s_block_group_nr               [@0x05A] : 0
+  s_feature_compat               [@0x05C] : 0x0000003C (HAS_JOURNAL, EXT_ATTR, RESIZE_INODE, DIR_INDEX)
+  s_feature_incompat             [@0x060] : 0x00000242 (FILETYPE, EXTENTS, FLEX_BG)
+  s_feature_ro_compat            [@0x064] : 0x0000046B (SPARSE_SUPER, LARGE_FILE, HUGE_FILE, DIR_NLINK, EXTRA_ISIZE, METADATA_CSUM)
+  s_uuid[16]                     [@0x068] : 8ed2baa8-d29f-40e4-af47-817667dfbe33
+  s_volume_name[16]              [@0x078] : ""
+  s_last_mounted[64]             [@0x088] : ""
+  s_algorithm_usage_bitmap       [@0x0C8] : 0
+  s_prealloc_blocks              [@0x0CC] : 0
+  s_prealloc_dir_blocks          [@0x0CD] : 0
+  s_reserved_gdt_blocks          [@0x0CE] : 3
+  s_journal_uuid[16]             [@0x0D0] : 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  s_journal_inum                 [@0x0E0] : 8
+  s_journal_dev                  [@0x0E4] : 0
+  s_last_orphan                  [@0x0E8] : 0
+  s_hash_seed[4]                 [@0x0EC] : 0x31F20678 0x564D9269 0xD2D35288 0x9B6C3EEA
+  s_def_hash_version             [@0x0FC] : 1 (half_md4)
+  s_jnl_backup_type              [@0x0FD] : 1
+  s_desc_size                    [@0x0FE] : 0
+  -> descriptor efectivo         [@0x0FE] : 32 bytes
+
+[0x100-0x1FF] Opciones, journal backup, 64 bits y errores
+  s_default_mount_opts           [@0x100] : 12
+  s_first_meta_bg                [@0x104] : 0
+  s_mkfs_time                    [@0x108] : 1795804372 (2026-11-27 18:32:52 UTC)
+  s_jnl_blocks[17]               [@0x10C] : 0x0003F30A 0x00000004 0x00000000 0x00000000 0x0000000A 0x0000000B 0x0000000A 0x0000000F 0x00000016 0x00000019 0x000003E7 0x00000426 0x00000000 0x00000000 0x00000000 0x00000000 0x00400000
+  s_blocks_count_hi              [@0x150] : 0
+  -> s_blocks_count total        [@0x004+0x150] : 16384
+  s_r_blocks_count_hi            [@0x154] : 0
+  -> s_r_blocks_count total      [@0x008+0x154] : 819
+  s_free_blocks_hi               [@0x158] : 0
+  -> s_free_blocks_count total   [@0x00C+0x158] : 14323
+  s_min_extra_isize              [@0x15C] : 32
+  s_want_extra_isize             [@0x15E] : 32
+  s_flags                        [@0x160] : 0x00000001 (SIGNED_HASH)
+  s_raid_stride                  [@0x162] : 0
+  s_mmp_update_interval          [@0x164] : 0
+  s_mmp_block                    [@0x166] : 0
+  s_raid_stripe_width            [@0x170] : 0
+  s_log_groups_per_flex          [@0x174] : 4
+  s_checksum_type                [@0x175] : 1 (crc32c)
+  s_encryption_level             [@0x176] : 0
+  s_reserved_pad                 [@0x177] : 0
+  s_kbytes_written               [@0x178] : 25
+  s_snapshot_inum                [@0x180] : 0
+  s_snapshot_id                  [@0x184] : 0
+  s_snapshot_r_blocks_count      [@0x188] : 0
+  s_snapshot_list                [@0x190] : 0
+  s_error_count                  [@0x194] : 0
+  s_first_error_time             [@0x198] : 0 (1970-01-01 00:00:00 UTC)
+  s_first_error_ino              [@0x19C] : 0
+  s_first_error_block            [@0x1A0] : 0
+  s_first_error_func[32]         [@0x1A8] : ""
+  s_first_error_line             [@0x1C8] : 0
+  s_last_error_time              [@0x1CC] : 0 (1970-01-01 00:00:00 UTC)
+  s_last_error_ino               [@0x1D0] : 0
+  s_last_error_line              [@0x1D4] : 0
+  s_last_error_block             [@0x1D8] : 0
+  s_last_error_func[32]          [@0x1E0] : ""
+
+[0x200-0x2FF] Opciones de montaje, cuotas y cifrado
+  s_mount_opts[64]               [@0x200] : ""
+  s_usr_quota_inum               [@0x240] : 0
+  s_grp_quota_inum               [@0x244] : 0
+  s_overhead_clusters            [@0x248] : 2055
+  s_backup_bgs[2]                [@0x24C] : 0x00000000 0x00000000
+  s_encrypt_algos[4]             [@0x254] : 00 00 00 00
+  s_encrypt_pw_salt[16]          [@0x258] : 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  s_lpf_ino                      [@0x268] : 0
+  s_prj_quota_inum               [@0x26C] : 0
+  s_checksum_seed                [@0x270] : 0
+  s_wtime_hi                     [@0x274] : 0
+  s_mtime_hi                     [@0x275] : 0
+  s_mkfs_time_hi                 [@0x276] : 0
+  s_lastcheck_hi                 [@0x277] : 0
+  s_first_error_time_hi          [@0x278] : 0
+  s_last_error_time_hi           [@0x279] : 0
+  s_first_error_errcode          [@0x27A] : 0
+  s_last_error_errcode           [@0x27B] : 0
+  s_encoding                     [@0x27C] : 0
+  s_encoding_flags               [@0x27E] : 0
+  s_orphan_file_inum             [@0x280] : 0
+
+[0x284-0x3FF] Reservado y checksum
+  s_reserved[94]                 [@0x284] : 94 x u32 (376 bytes), 0 palabras no nulas
+  s_checksum                     [@0x3FC] : 1098910974
+
+--- VOLCADO CRUDO DEL SUPERBLOQUE (1024 bytes) ---
+Offset   Hex                                                               ASCII
+--------------------------------------------------------------------------------
+0x000  00 40 00 00 00 40 00 00 33 03 00 00 F3 37 00 00  |.@...@..3....7..|
+0x010  F5 3F 00 00 00 00 00 00 02 00 00 00 02 00 00 00  |.?..............|
+0x020  00 80 00 00 00 80 00 00 00 40 00 00 00 00 00 00  |.........@......|
+0x030  D4 CC 09 6B 00 00 FF FF 53 EF 01 00 01 00 00 00  |...k....S.......|
+0x040  D4 CC 09 6B 00 00 00 00 00 00 00 00 01 00 00 00  |...k............|
+0x050  00 00 00 00 0B 00 00 00 00 01 00 00 3C 00 00 00  |............<...|
+0x060  42 02 00 00 6B 04 00 00 8E D2 BA A8 D2 9F 40 E4  |B...k.........@.|
+0x070  AF 47 81 76 67 DF BE 33 00 00 00 00 00 00 00 00  |.G.vg..3........|
+0x080  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x090  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x0A0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x0B0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x0C0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 03 00  |................|
+0x0D0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x0E0  08 00 00 00 00 00 00 00 00 00 00 00 78 06 F2 31  |............x..1|
+0x0F0  69 92 4D 56 88 52 D3 D2 EA 3E 6C 9B 01 01 00 00  |i.MV.R...>l.....|
+0x100  0C 00 00 00 00 00 00 00 D4 CC 09 6B 0A F3 03 00  |...........k....|
+0x110  04 00 00 00 00 00 00 00 00 00 00 00 0A 00 00 00  |................|
+0x120  0B 00 00 00 0A 00 00 00 0F 00 00 00 16 00 00 00  |................|
+0x130  19 00 00 00 E7 03 00 00 26 04 00 00 00 00 00 00  |........&.......|
+0x140  00 00 00 00 00 00 00 00 00 00 00 00 00 00 40 00  |..............@.|
+0x150  00 00 00 00 00 00 00 00 00 00 00 00 20 00 20 00  |............ . .|
+0x160  01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x170  00 00 00 00 04 01 00 00 19 00 00 00 00 00 00 00  |................|
+0x180  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x190  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x1A0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x1B0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x1C0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x1D0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x1E0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x1F0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x200  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x210  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x220  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x230  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x240  00 00 00 00 00 00 00 00 07 08 00 00 00 00 00 00  |................|
+0x250  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x260  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x270  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x280  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x290  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x2A0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x2B0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x2C0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x2D0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x2E0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x2F0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x300  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x310  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x320  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x330  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x340  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x350  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x360  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x370  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x380  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x390  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x3A0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x3B0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x3C0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x3D0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x3E0  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|
+0x3F0  00 00 00 00 00 00 00 00 00 00 00 00 FE 0C 80 41  |...............A|
+
+--- DIRECCIONES DE SECCIONES ---
+Boot block            : byte 0 - 4095
+Superbloque           : byte 1024 - 2047
+GDT                   : bloque 1 (byte 4096), 32 bytes/descriptor, 1 grupos
+  Grupo 0  : block bitmap=5, inode bitmap=21, inode table=37, data blocks=1061..16383
+
+Inodo raiz (2): byte 151808
+Tamano del directorio raiz: 4096 bytes
+Flags del inodo raiz      : 0x80000 (extents=si)
+Bloques de datos del directorio raiz: 1
+
+--- CONTENIDO DEL DIRECTORIO RAIZ ---
+Inodo      RecLen    NameLen   Tipo      Nombre
+------------------------------------------------------------
+2          12        1         dir       .
+2          12        2         dir       ..
+11         4060      10        dir       lost+found
+------------------------------------------------------------
+Bloques de directorio recorridos: 1
+```
+
 ## 9. Cumplimiento del enunciado
 
 | Requerimiento | Estado | Evidencia en el código |
 |---------------|--------|------------------------|
 | Leer el superbloque a partir del byte 1024 | **Cumplido** | `leer_superbloque()`: `lseek(fd, 1024, SEEK_SET)` y `read` de 1024 bytes |
 | Almacenar lo leído en estructuras propias | **Cumplido** | `uint8_t sb[1024]`, `uint8_t *gdt`, `uint8_t inodo[256]`, `uint32_t bloques[4096]` |
-| Imprimir el contenido completo de la estructura | **Cumplido** | `imprimir_superbloque()` cubre magic, contadores de 32/64 bits, tiempos, revisiones, características, UUID, journal y flags |
+| Imprimir el contenido completo de la estructura | **Cumplido** | `imprimir_superbloque()` cubre los ~100 campos del superbloque en cinco secciones por offset, con características y tiempos decodificados; `imprimir_dump_superbloque()` vuelca los 1024 bytes en hexadecimal y ASCII |
 | Leer la GDT | **Cumplido** | `leer_gdt()` lee todos los grupos con `tamano_descriptor()` y campos altos 64BIT |
 | Mostrar direcciones de boot block, GDT, bitmaps, tabla de inodos y data blocks | **Cumplido** | `leer_gdt()` imprime el bloque/byte de cada sección y una línea por grupo |
 | Localizar y leer el inodo raíz 2 | **Cumplido** | `direccion_inodo()` + `leer_inodo()` con `EXT2_ROOT_INO` |
@@ -879,7 +1342,7 @@ Los dos requerimientos de la actividad quedan cubiertos en su totalidad, con ver
 
 ### 10.1 Superbloque
 
-Describe el sistema de archivos completo: inodos, bloques, libres, tamaño de bloque, revisión, UUID y características. Está en el byte 1024 porque el bloque 0 se reserva para el arranque. El programa lee 1024 bytes crudos y decodifica cada campo con `le16`/`le32`, incluidos los contadores altos de 64 bits en `+0x150` y `+0x158`.
+Describe el sistema de archivos completo: inodos, bloques, libres, tamaño de bloque, revisión, UUID, journal, cuotas, cifrado, errores y características. Está en el byte 1024 porque el bloque 0 se reserva para el arranque. El programa lee 1024 bytes crudos y decodifica **todos** sus campos con `le16`/`le32`/`le64`, incluidos los contadores altos de 64 bits en `+0x150`–`+0x158` y los bytes `hi` de los tiempos en `+0x274`–`+0x279`. Las máscaras de características se traducen a nombres y los tiempos se muestran como epoch y fecha UTC; además se imprime un volcado hexadecimal con ASCII de los 1024 bytes.
 
 ### 10.2 GDT
 
@@ -911,7 +1374,7 @@ La actividad exige demostrar el formato en disco: hay que navegar por superbloqu
 
 ## 11. Conclusión
 
-El programa implementa los dos requerimientos completos: lee y muestra el superbloque de 1024 bytes y la GDT de todos los grupos (con descriptores de 32 o 64 bytes y campos altos `64BIT`), calcula e imprime las direcciones de boot block, superbloque, GDT, bitmaps, tabla de inodos y data blocks de cada grupo, localiza el inodo raíz 2, resuelve **todos** sus bloques mediante un recorrido recursivo del árbol de extents o mediante punteros directos e indirectos, y recorre **todos** los bloques del directorio imprimiendo inodo, `rec_len`, `name_len`, tipo y nombre. Acepta únicamente una unidad de bloque real, validada con `stat()` y `S_ISBLK`, y la abre en solo lectura.
+El programa implementa los dos requerimientos completos: lee y muestra **todos los campos** del superbloque de 1024 bytes junto con su volcado hexadecimal, y la GDT de todos los grupos (con descriptores de 32 o 64 bytes y campos altos `64BIT`), calcula e imprime las direcciones de boot block, superbloque, GDT, bitmaps, tabla de inodos y data blocks de cada grupo, localiza el inodo raíz 2, resuelve **todos** sus bloques mediante un recorrido recursivo del árbol de extents o mediante punteros directos e indirectos, y recorre **todos** los bloques del directorio imprimiendo inodo, `rec_len`, `name_len`, tipo y nombre. Acepta únicamente una unidad de bloque real, validada con `stat()` y `S_ISBLK`, y la abre en solo lectura.
 
 La verificación se hizo con imágenes ext4 reales porque no había permisos para `/dev/nvme0n1p1`; los campos del superbloque y las direcciones del grupo 0 coinciden con `dumpe2fs`, y el caso de un directorio raíz de 10 bloques con nodo índice de extents confirmó la rama recursiva. Para ejecutar sobre la unidad del equipo hace falta `sudo`.
 
@@ -931,9 +1394,13 @@ sudo ./program-5 /dev/nvme0n1p1
 
 # Verificacion realizada con imagenes ext4 reales
 mke2fs -t ext4 -b 1024 -F /tmp/opencode/ext4test.img 64M
+mke2fs -t ext4 -F -O ^64bit /tmp/opencode/p5ext4.img 64M
 dumpe2fs -h /tmp/opencode/ext4test.img
 dumpe2fs /tmp/opencode/ext4test.img | grep -A8 'Grupo 0:'
 debugfs -R 'stat <2>' /tmp/opencode/ext4test.img
+
+# Contrastar el volcado del superbloque con el contenido en disco
+xxd -s 1024 -l 1024 /tmp/opencode/p5ext4.img
 
 # Comprobar que no se invocan las funciones prohibidas
 grep -nE 'opendir\(|readdir\(' programs/program-5.c
@@ -954,4 +1421,5 @@ grep -nE 'opendir\(|readdir\(' programs/program-5.c
 | 9 | **"¿Cómo se recorre un directorio ext2/ext4 leyendo `rec_len` sin usar `readdir`?"** — Conduce a `imprimir_directorio()` con `inode`, `rec_len`, `name_len` de un byte, `file_type` en `+7` y nombre en `+8`. | Sí | OpenCode |
 | 10 | **"¿Cómo garantizar que el programa lea solo la unidad ext4 real y no una imagen?"** — Conduce a validar con `stat()` y `S_ISBLK` antes de abrir, rechazando archivos regulares e imágenes. | Sí | OpenCode |
 | 11 | **"¿Cómo verificar la salida si no hay permisos sobre `/dev/nvme0n1p1`?"** — Conduce a crear imágenes con `mke2fs`, contrastar campos con `dumpe2fs` y revisar el árbol de extents con `debugfs`. | Sí | OpenCode |
-| 12 | **"¿Cómo documentar cada función con línea, propósito, parámetros, retorno y papel concreto?"** — Conduce a las secciones 5.1–5.24 del reporte y al material autónomo de `CODE.md`. | Sí | OpenCode |
+| 12 | **"¿Cómo documentar cada función con línea, propósito, parámetros, retorno y papel concreto?"** — Conduce a las secciones 5.1–5.42 del reporte y al material autónomo de `CODE.md`. | Sí | OpenCode |
+| 13 | **"Quiero que mostremos todo el contenido de las estructuras del superbloque"** — Conduce a ampliar `imprimir_superbloque()` a los ~100 campos de `struct ext2_super_block`, agrupados por rango de offset, con máscaras de características y tiempos decodificados, y a añadir `imprimir_dump_superbloque()` con el volcado crudo de los 1024 bytes en hexadecimal y ASCII. | Sí | OpenCode |

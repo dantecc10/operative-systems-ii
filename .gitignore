@@ -4,3 +4,14 @@ core
 .fuse_hidden*
 rpc-practice/suma_client
 rpc-practice/suma_server
+.env
+*.class
+*.exe
+*.res
+__pycache__/
+.venv/
+node_modules/
+*.pyc
+build/
+target/
+.DS_Store
