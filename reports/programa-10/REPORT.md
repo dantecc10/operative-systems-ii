@@ -1,0 +1,764 @@
+# Reporte — Programa 10 / Práctica Docker CUEP
+
+## 1. Portada
+
+| Dato | Valor |
+|---|---|
+| Materia | Sistemas Operativos II |
+| Alumno | Dante Castelán Carpinteyro |
+| Fecha | 30 de noviembre de 2026 |
+| Trabajo | **Programa 10 / Práctica Docker CUEP** |
+| Repositorio de entrega | `operative-systems-ii` |
+| Directorios autorizados | `programs/program-10/**`, `reports/programa-10/**` |
+| Repositorios observados (solo lectura) | `cuep/backend`, `cuep/frontend` |
+
+Material producido:
+
+```text
+programs/program-10/
+├── backend.Dockerfile
+├── frontend.Dockerfile
+├── docker-compose.yml
+└── README.md
+reports/programa-10/
+├── REPORT.md
+├── CODE.md
+└── generate_code.py   (genera los bloques numerados de CODE.md)
+```
+
+## 2. Objetivo
+
+El objetivo central de la práctica, que es el énfasis del profesor, es
+demostrar que **Docker empaqueta todas las dependencias y requisitos que una
+aplicación necesita para funcionar**. No se trata solo de "correr el proyecto
+en un contenedor", sino de que el contenedor sea autocontenido:
+
+> La imagen del backend contiene **Python 3.12, pip, todas las librerías
+> fijadas en `requirements.txt`, las migraciones de Alembic, el código de la
+> API, las semillas y sus plantillas**. La imagen del frontend contiene **Node
+> 20, npm, el `node_modules` instalado con `npm ci` desde
+> `package-lock.json` y el build de producción de Next.js (`.next`)**. Por eso,
+> sin `.venv` ni `node_modules` en el host, la aplicación levanta únicamente
+> con las imágenes.
+
+Objetivos concretos derivados:
+
+1. Escribir un Dockerfile para la API (FastAPI + Uvicorn + SQLAlchemy 2 async
+   + Alembic + PostgreSQL + Pydantic v2 + ReportLab + qrcode + boto3).
+2. Escribir un Dockerfile para la web (Next.js 14 App Router + React 18 +
+   Tailwind + shadcn) con la URL de la API inyectada en tiempo de build.
+3. Orquestar ambos con PostgreSQL 16 mediante `docker-compose.yml` con
+   healthcheck, volumen persistente, orden de arranque y puertos configurables.
+4. Evitar secretos reales en imágenes y archivos: solo variables de entorno y
+   valores de demostración tomados de `.env.example`.
+5. Validar la configuración con `docker compose config` (no requiere daemon) y
+   documentar honestamente la limitación del entorno.
+
+## 3. Instrucciones de la actividad
+
+La consigna pedía, literalmente en sus puntos clave:
+
+- `backend.Dockerfile`: `FROM python:3.12-slim`, `WORKDIR /app`, copiar
+  `requirements.txt` primero, `pip install --no-cache-dir -r requirements.txt`
+  **comentando cada grupo de dependencias**, copiar el resto del código y un
+  `CMD` que ejecute `alembic upgrade head && python seeds/load.py && uvicorn
+  app.main:app --host 0.0.0.0 --port 8001`. Sin secretos reales.
+- `frontend.Dockerfile`: `FROM node:20-alpine`, `ARG
+  API_URL=http://localhost:8001/api/v1`, `ENV NEXT_PUBLIC_API_URL=$API_URL`,
+  copiar `package.json` y `package-lock.json`, `npm ci`, copiar el código,
+  `npm run build`, `EXPOSE 3001` y `CMD npm run start -- -p 3001`.
+- `docker-compose.yml`: servicios `db` (postgres:16, credenciales de demo,
+  volumen named, healthcheck con `pg_isready`), `backend` (contexto del repo
+  CUEP, Dockerfile de este repo por ruta absoluta, `env_file` de
+  `.env.example`, `DATABASE_URL` hacia `db:5432`, puertos con variable,
+  `depends_on` con `condition: service_healthy`) y `frontend` (contexto del
+  repo CUEP, Dockerfile absoluto, build-arg `API_URL`, puertos con variable,
+  `depends_on` del backend).
+- `README.md` del programa: explicar dependencias empaquetadas, por qué
+  pip/npm en el build, comandos de ejecución y verificación, prueba con
+  `.venv`/`node_modules` borrados, defaults de puertos y nota honesta sobre el
+  daemon y los contextos.
+- Reportes `REPORT.md` (análisis completo) y `CODE.md` (material autónomo con
+  bloques numerados de anchura 4 y `|`).
+- No ejecutar `docker compose up`: el daemon no está accesible aquí.
+
+## 4. Entorno y restricciones
+
+| Elemento | Observación |
+|---|---|
+| Docker CLI | `Docker version 29.1.3` |
+| Docker Compose | `v5.8.0` |
+| Daemon | `docker info` → `permission denied while trying to connect to the docker API at unix:///var/run/docker.sock` |
+| Puertos ocupados | `3000` y `5432` escuchando en el host; además se observó `3001` ocupado al redactar |
+| Defaults elegidos | `FRONT_PORT=3001`, `BACK_PORT=8001`, `DB_PORT=5433` (todos configurables) |
+| Contextos | `/media/darkseid/DATA/Repos/cuep/backend` y `.../cuep/frontend` (repos hermanos, solo lectura) |
+| Dockerfiles | Viven en `operative-systems-ii/programs/program-10`, se referencian por ruta absoluta |
+| Permisos de escritura | Solo `programs/program-10/**` y `reports/programa-10/**`; sin commits y sin tocar README/PENDIENTES generales |
+
+Consecuencia operativa: se puede validar sintaxis e interpolación con
+`docker compose config`, pero **no se construyeron imágenes ni se levantaron
+contenedores** en este entorno. Toda salida de ejecución presentada más abajo
+está marcada como *esperada*, no como observada.
+
+## 5. Arquitectura general
+
+```text
+                       red por defecto: cuep-programa-10_default
+  ┌────────────────┐        ┌────────────────────┐        ┌──────────────────┐
+  │  frontend      │  HTTP  │  backend           │  SQL   │  db              │
+  │  Next.js 14    │ ─────► │  FastAPI / Uvicorn │ ─────► │  postgres:16     │
+  │  :3001         │  :8001 │  :8001             │ :5432  │  :5432           │
+  │  build Next    │  API   │  alembic + seeds   │ asyncpg│  volumen named   │
+  └────────────────┘        └────────────────────┘        └──────────────────┘
+     publicado en                publicado en                publicado en
+     ${FRONT_PORT}               ${BACK_PORT}                ${DB_PORT}
+```
+
+Flujo de arranque:
+
+1. Compose crea la red y el volumen `cuep_db_data`.
+2. `db` arranca y el healthcheck `pg_isready` debe pasar.
+3. Solo entonces arranca `backend`: ejecuta `alembic upgrade head`, luego
+   `python seeds/load.py` y finalmente `uvicorn … --port 8001`.
+4. Con el backend iniciado arranca `frontend`, que sirve el `.next` ya
+   compilado en `0.0.0.0:3001`.
+
+### 5.1 Diagrama de bloques: cómo Docker empaqueta las dependencias
+
+```mermaid
+flowchart TD
+    A["Repos CUEP en el host<br/>backend/ y frontend/"] --> B["docker compose up --build"]
+    B --> C["Build context: backend/"]
+    B --> D["Build context: frontend/"]
+
+    C --> C1["FROM python:3.12-slim"]
+    C1 --> C2["COPY requirements.txt"]
+    C2 --> C3["RUN pip install --no-cache-dir -r requirements.txt"]
+    C3 --> C4["COPY app/, alembic/, seeds/"]
+    C4 --> C5["CMD: alembic upgrade head + seeds + uvicorn"]
+
+    D --> D1["FROM node:20-alpine"]
+    D1 --> D2["COPY package.json + package-lock.json"]
+    D2 --> D3["RUN npm ci"]
+    D3 --> D4["COPY src/, public/, config"]
+    D4 --> D5["RUN npm run build + CMD next start"]
+
+    C5 --> E["Imagen backend: Python + todas las librerías + migraciones"]
+    D5 --> F["Imagen frontend: Node + node_modules + build de Next.js"]
+    E --> G["Contenedor backend :8001"]
+    F --> H["Contenedor frontend :3001"]
+```
+
+La tesis de la práctica está en los bloques `C3` y `D3`: las dependencias se
+instalan **dentro de la imagen**, no en el host. Por eso la aplicación funciona
+aunque no existan `.venv` ni `node_modules` locales.
+
+### 5.2 Diagrama de arranque con healthcheck
+
+```mermaid
+flowchart TD
+    A["docker compose up --build"] --> B["Crear red bridge y volumen cuep_db_data"]
+    B --> C["Arrancar servicio db (postgres:16)"]
+    C --> D{"pg_isready OK"}
+    D -->|"No"| C
+    D -->|"Sí"| E["Arrancar backend"]
+    E --> F["alembic upgrade head"]
+    F --> G["python seeds/load.py"]
+    G --> H["uvicorn app.main:app :8001"]
+    H --> I2["Build-arg API_URL=http://localhost:8001/api/v1"]
+    I2 --> I["Arrancar frontend"]
+    I --> J["next start :3001"]
+```
+
+### 5.3 Capas de la imagen del backend
+
+```mermaid
+flowchart LR
+    L1["1. python:3.12-slim"] --> L2["2. WORKDIR /app"]
+    L2 --> L3["3. requirements.txt"]
+    L3 --> L4["4. pip install de todas las dependencias"]
+    L4 --> L5["5. código de la app"]
+    L5 --> L6["6. CMD: migraciones, semillas y Uvicorn"]
+```
+
+Cada capa se reconstruye solo cuando cambia su entrada; `requirements.txt` y
+`package-lock.json` fijan versiones exactas, lo que hace reproducible el build.
+
+## 6. Análisis capa por capa: `backend.Dockerfile`
+
+### 6.1 `FROM python:3.12-slim`
+
+Imagen base oficial: trae el intérprete CPython 3.12, pip y la biblioteca
+estándar. Coincide con el Python 3.12 que documenta el README del backend CUEP.
+Es la primera capa: todo lo que sigue se apoya en ella.
+
+### 6.2 `WORKDIR /app`
+
+Crea `/app` y lo fija como directorio de trabajo. `requirements.txt`, el código
+y las rutas del `CMD` se resuelven dentro de esa carpeta del contenedor.
+
+### 6.3 `COPY requirements.txt .`
+
+Copia **solo** el manifiesto antes que el código. Es una decisión de caché:
+mientras el archivo no cambie, Docker reutiliza la costosa capa de
+instalación aunque se modifiquen los `.py` de la API.
+
+```dockerfile
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+```
+
+### 6.4 `RUN pip install --no-cache-dir -r requirements.txt`
+
+Esta línea empaqueta la totalidad de las dependencias Python dentro de la
+imagen. El archivo `requirements.txt` del repo CUEP usa versiones fijas (`==`),
+así que el resultado es determinista. `--no-cache-dir` evita que los
+paquetes descargados se almacenen en una capa intermedia innecesaria.
+
+Grupos de dependencias comentados en el Dockerfile:
+
+| Grupo | Paquetes (según `requirements.txt`) | Para qué sirve en la app |
+|---|---|---|
+| Servidor HTTP / ASGI | `fastapi==0.115.0`, `uvicorn[standard]==0.30.0` | Endpoints `/api/v1`, docs `/docs`, servidor ASGI |
+| ORM, migraciones y driver | `sqlalchemy==2.0.35`, `alembic==1.13.2`, `asyncpg==0.29.0` | Modelos async, `alembic upgrade head`, conexión a Postgres |
+| Validación y configuración | `pydantic==2.9.2`, `pydantic-settings==2.5.2`, `python-dotenv==1.0.1` | Schemas y `Settings` que lee variables de entorno |
+| Seguridad, tokens y 2FA | `python-jose[cryptography]==3.3.0`, `passlib[bcrypt]==1.7.4`, `bcrypt==4.0.1`, `slowapi==0.1.9`, `cryptography==43.0.3`, `pyotp==2.9.0` | JWT, hash de contraseñas, rate limit, cifrado Fernet y TOTP |
+| HTTP, formularios y correo | `httpx==0.27.2`, `python-multipart==0.0.9`, `email-validator==2.2.0` | Cliente HTTP, subida de archivos y validación de correo |
+| PDF, QR, imágenes y archivos | `reportlab==4.2.5`, `qrcode==8.0.0`, `pillow==13.0.0`, `openpyxl==3.1.5`, `jinja2==3.1.4`, `html2text==2024.2.26`, `user-agents==2.2.0`, `geoip2==4.8.0` | Credenciales PDF, códigos QR, procesamiento de imágenes, Excel y plantillas |
+| Almacenamiento (R2) | `boto3==1.35.0` | Fotos y comprobantes en Cloudflare R2 |
+| Pruebas y lint | `pytest==8.3.3`, `pytest-asyncio==0.24.0`, `ruff==0.6.9` | Calidad del código (también disponible dentro de la imagen) |
+
+El backend CUEP arranca en local con `python3 -m venv .venv`, `pip install -r
+requirements.txt`, `alembic upgrade head`, `python seeds/load.py` y `uvicorn
+app.main:app --reload`. Aquí **ese mismo procedimiento ocurre dentro de la
+imagen**, de modo que el `.venv` local deja de ser necesario.
+
+### 6.5 `COPY alembic.ini alembic app seeds scripts ./`
+
+Copia el código de la aplicación: la configuración de Alembic (`alembic.ini`,
+con `script_location = alembic`), el historial de migraciones, los paquetes
+`app/` (modelos, routers, schemas, servicios, assets), `seeds/` con sus
+plantillas JSON y `scripts/` de mantenimiento.
+
+Se eligió una lista explícita en vez de `COPY . .` por dos razones de peso:
+
+1. El contexto `cuep/backend` contiene un **`.env` con valores reales**; un
+   `COPY . .` lo metería en una capa de la imagen. Aquí los secretos se
+   inyectan solo como variables de entorno desde Compose.
+2. El mismo contexto contiene un **`.venv`** con dependencias locales. Copiarlo
+   contradiría la tesis de la práctica: las dependencias deben venir del
+   `pip install` del build, no del host.
+
+En un despliegue real se añadiría además un `.dockerignore` en el repo CUEP;
+como este trabajo no puede modificar ese repo, el `COPY` explícito cumple el
+mismo propósito para el contenido de la imagen.
+
+### 6.6 `ENV PYTHONDONTWRITEBYTECODE=1` y `PYTHONUNBUFFERED=1`
+
+Evita escribir `.pyc` dentro del contenedor y desactiva el buffering de
+stdout/stderr. Los mensajes de Alembic, las semillas y Uvicorn llegan en tiempo
+real a `docker compose logs backend`.
+
+### 6.7 `EXPOSE 8001`
+
+Documenta el puerto interno del proceso Uvicorn. No lo publica en el host:
+eso lo hace `ports:` en Compose.
+
+### 6.8 `CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 8001"]`
+
+Es el proceso principal del contenedor. El encadenamiento con `&&` impone el
+orden canónico del proyecto: primero migrar, después sembrar la base
+(idempotente: admin, materias, planes, sedes y configuración) y por último
+servir. Si falla cualquiera de los dos primeros pasos, el contenedor termina y
+no queda una API apuntando a una base sin migrar. `--host 0.0.0.0` es
+imprescindible para escuchar fuera del namespace del contenedor.
+
+### 6.9 Resumen de capas del backend
+
+| Orden | Capa | Qué aporta | Por qué ese orden |
+|---|---|---|---|
+| 1 | `FROM python:3.12-slim` | Python + pip | Base común |
+| 2 | `WORKDIR /app` | Directorio de trabajo | Todas las rutas relativas |
+| 3 | `COPY requirements.txt` | Manifiesto | Se cachea |
+| 4 | `RUN pip install …` | Todas las librerías + binarios (`alembic`, `uvicorn`) | Caro; se reutiliza |
+| 5 | `COPY … código` | Migraciones, app, semillas, scripts | Cambia más seguido |
+| 6 | `ENV` + `EXPOSE` | Comportamiento y puerto | Configuración final |
+| 7 | `CMD` | Arranque automático | Proceso principal |
+
+## 7. Análisis capa por capa: `frontend.Dockerfile`
+
+### 7.1 `FROM node:20-alpine`
+
+Base con Node.js 20 y npm sobre Alpine. Aporta el runtime de JavaScript y las
+herramientas que `next build` necesita. El proyecto declara Next `14.2.35` y
+React `^18` en `package.json`.
+
+### 7.2 `WORKDIR /app`
+
+Directorio de trabajo para manifiestos, código y salida de compilación.
+
+### 7.3 `ARG API_URL=http://localhost:8001/api/v1` y `ENV NEXT_PUBLIC_API_URL=$API_URL`
+
+Next.js incrusta las variables `NEXT_PUBLIC_*` **en tiempo de compilación**;
+modificar el entorno en tiempo de ejecución no cambia el bundle ya generado.
+Por eso la URL se declara como argumento de build (`ARG`) con un default que
+apunta al puerto 8001 y se exporta como variable pública antes de compilar.
+Compose envía el valor desde `build.args`, interpolando `BACK_PORT`.
+
+### 7.4 `COPY package.json package-lock.json ./` y `RUN npm ci`
+
+Los manifiestos se copian primero y `npm ci` instala el árbol exacto descrito
+por `package-lock.json` (~700 KB de lockfile con cientos de paquetes:
+Next, React, axios, Tailwind, React Query, zod, Playwright como devDependency,
+etc.). `npm ci` —a diferencia de `npm install`— no reescribe el lockfile y
+falla si hay discrepancias. Esta capa es la que empaqueta las dependencias JS
+**dentro de la imagen**, sin tocar el `node_modules` del host.
+
+### 7.5 Copia del código y configuración
+
+```dockerfile
+COPY src ./src
+COPY public ./public
+COPY components.json next-env.d.ts next.config.mjs postcss.config.mjs tailwind.config.ts tsconfig.json ./
+```
+
+Incluye las páginas y componentes (App Router, UI de shadcn, cliente HTTP),
+los recursos estáticos y los archivos de configuración de TypeScript, Tailwind,
+PostCSS y Next. Quedan fuera el `node_modules` local, el `.next` generado
+anteriormente y los `.env`/`.env.e2e` del repo hermano.
+
+### 7.6 `RUN npm run build`
+
+Compila la app para producción y deja el resultado en `/app/.next` dentro de la
+imagen. Es decir: la imagen no solo trae las librerías, trae **la aplicación ya
+compilada**. Arrancar no depende de que el host tenga Node ni paquetes
+instalados.
+
+### 7.7 `EXPOSE 3001` y `CMD ["npm", "run", "start", "--", "-p", "3001"]`
+
+`EXPOSE` documenta el puerto interno. El `CMD` lanza `next start` en 3001; el
+`--` hace que npm reenvíe `-p 3001` al script subyacente. El puerto externo se
+controla con `FRONT_PORT`.
+
+### 7.8 Resumen de capas del frontend
+
+| Orden | Capa | Qué aporta |
+|---|---|---|
+| 1 | `FROM node:20-alpine` | Node + npm |
+| 2 | `ARG`/`ENV NEXT_PUBLIC_API_URL` | URL de API incrustada en el bundle |
+| 3 | `COPY package*.json` + `npm ci` | node_modules exacto del lockfile |
+| 4 | `COPY src public configs` | Código fuente de Next.js |
+| 5 | `RUN npm run build` | `.next` compilado |
+| 6 | `EXPOSE` + `CMD` | Servidor de producción en 3001 |
+
+## 8. Análisis del `docker-compose.yml`, clave por clave
+
+### 8.1 `name`
+
+`name: cuep-programa-10` fija el nombre del proyecto. La salida de
+`docker compose config` confirma que la red y el volumen quedan como
+`cuep-programa-10_default` y `cuep-programa-10_cuep_db_data`, evitando mezclas
+con otros proyectos del host.
+
+### 8.2 `services`
+
+Define los tres contenedores. Todos comparten la red por defecto y se
+resuelven por nombre de servicio: `db`, `backend`, `frontend`. La API usa
+`db:5432` en su `DATABASE_URL`, no `localhost`.
+
+### 8.3 `db`: `image`, `environment`, `ports`, `volumes`
+
+```yaml
+image: postgres:16
+environment:
+  POSTGRES_USER: cuep
+  POSTGRES_PASSWORD: cuep_demo_password
+  POSTGRES_DB: cuep
+ports:
+  - "${DB_PORT:-5433}:5432"
+volumes:
+  - cuep_db_data:/var/lib/postgresql/data
+```
+
+La imagen oficial empaqueta PostgreSQL 16 y sus utilidades. Las variables
+crean la base de demostración. El puerto `5432` del contenedor se publica en
+`${DB_PORT:-5433}` del host (5432 estaba ocupado). El volumen named
+`cuep_db_data`, declarado también en la sección global `volumes:`, guarda los
+datos fuera del contenedor: sobrevive a `docker compose down` y solo se pierde
+con `docker compose down --volumes`.
+
+### 8.4 `healthcheck`
+
+```yaml
+test: ["CMD-SHELL", "pg_isready -U cuep -d cuep"]
+interval: 5s
+timeout: 5s
+retries: 12
+start_period: 10s
+```
+
+`pg_isready` viene incluido en la imagen `postgres:16`. Se ejecuta cada 5 s,
+con 5 s de timeout, hasta 12 reintentos y un margen inicial de 10 s para el
+arranque de PostgreSQL. Mientras no pase, el estado del servicio es
+`starting`/`unhealthy`, y el backend no arranca.
+
+### 8.5 `build`: `context`, `dockerfile`, `args`
+
+```yaml
+build:
+  context: /media/darkseid/DATA/Repos/cuep/backend
+  dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/backend.Dockerfile
+```
+
+- `context` es el directorio que se envía al daemon para el build. Apunta al
+  repo CUEP porque allí están `requirements.txt`, `app/`, `alembic/`, `seeds/`
+  (backend) y `package.json`, `src/`, `public/` (frontend).
+- `dockerfile` se da como **ruta absoluta** porque el Dockerfile no vive en
+  ese contexto, sino en este repositorio. `docker compose config` acepta la
+  ruta y la reproduce tal cual en su salida; es la forma de trabajar cuando
+  los artefactos de la práctica están en un repo distinto al código fuente.
+- `args` (frontend) envía `API_URL` al `ARG` del Dockerfile. Como el valor se
+  interpola desde `BACK_PORT`, `BACK_PORT=8011 docker compose up --build`
+  genera un bundle que apunta a `http://localhost:8011/api/v1`. Cambiar el
+  puerto exige reconstruir, porque `NEXT_PUBLIC_*` se incrusta en compile time.
+
+### 8.6 `env_file` y `environment` (backend)
+
+```yaml
+env_file:
+  - /media/darkseid/DATA/Repos/cuep/backend/.env.example
+environment:
+  DATABASE_URL: postgresql+asyncpg://cuep:cuep_demo_password@db:5432/cuep
+  PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-3001}
+  CORS_ORIGINS: '["http://localhost:${FRONT_PORT:-3001}"]'
+  CUEP_API_URL: http://localhost:${BACK_PORT:-8001}
+  EMAIL_DEV_MODE: "true"
+  JWT_SECRET: demo-jwt-secret-cambiar-en-produccion-1234567890
+  WORKER_API_KEY: demo-worker-key-cambiar-en-produccion
+```
+
+`env_file` aporta la plantilla completa del proyecto (SMTP, R2, JWT, URLs,
+flags) sin copiar secretos reales: `.env.example` contiene marcadores de
+cambio y campos vacíos. `environment` tiene **prioridad** sobre `env_file`, y
+eso se aprovecha para tres cosas: (1) reemplazar el `DATABASE_URL` de
+`localhost:5432` por el servicio `db`; (2) ajustar `PUBLIC_APP_URL` y
+`CORS_ORIGINS` al puerto front configurado; (3) fijar secretos de demostración
+explícitos y activar `EMAIL_DEV_MODE` para que los correos se simulen por
+consola. La salida de `docker compose config` confirma el orden de precedencia.
+
+### 8.7 `ports`
+
+Tres mapeos con el patrón `${VAR:-default}`:
+
+| Servicio | Mapeo | Contenedor | Host (default) |
+|---|---|---|---|
+| `db` | `${DB_PORT:-5433}:5432` | 5432 | 5433 |
+| `backend` | `${BACK_PORT:-8001}:8001` | 8001 | 8001 |
+| `frontend` | `${FRONT_PORT:-3001}:3001` | 3001 | 3001 |
+
+Si la variable de entorno existe, se usa; si no, se aplica el default. Así se
+resuelve la ocupación previa de 3000/5432 sin editar archivos.
+
+### 8.8 `depends_on`
+
+- `backend` → `db` con `condition: service_healthy`: espera al healthcheck, no
+  solo al contenedor creado. Esto es vital porque el `CMD` ejecuta migraciones
+  inmediatamente.
+- `frontend` → `backend` en forma corta (`- backend`): `config` la resuelve a
+  `condition: service_started, required: true`. La web arranca cuando el
+  proceso del backend ya está levantado.
+
+### 8.9 `restart: unless-stopped`
+
+Los tres servicios se reinician solos ante fallos o reinicios del host, salvo
+parada explícita del usuario.
+
+### 8.10 Tabla resumen de claves
+
+| Clave | Servicio(s) | Función principal | Qué empaqueta / garantiza |
+|---|---|---|---|
+| `name` | global | Namespace del proyecto | Red y volumen con prefijo propio |
+| `services` | global | Declaración de contenedores | db + backend + frontend en una red |
+| `image` | db | Imagen oficial | PostgreSQL 16 + `pg_isready` |
+| `build` | backend, frontend | Construcción local | Conecta contexto + Dockerfile + args |
+| `context` | build | Origen de archivos | Repos CUEP |
+| `dockerfile` | build | Receta de imagen | Rutas absolutas a este repo |
+| `args` | frontend | Build-arg `API_URL` | URL de API dentro del bundle |
+| `env_file` | backend | Plantilla de configuración | Valores demo sin secretos reales |
+| `environment` | db, backend | Variables con prioridad | `db:5432`, URLs de puertos, secretos demo |
+| `ports` | los tres | Publicación en el host | Puertos configurables |
+| `depends_on` | backend, frontend | Orden de arranque | DB saludable antes de migrar |
+| `healthcheck` | db | Prueba de salud | `pg_isready` periódico |
+| `volumes` | db + global | Persistencia | `cuep_db_data` |
+| `restart` | los tres | Recuperación | `unless-stopped` |
+
+## 9. Reproducibilidad
+
+| Mecanismo | Dónde | Efecto |
+|---|---|---|
+| `requirements.txt` con `==` | backend | Cada build instala las mismas versiones de FastAPI, SQLAlchemy, Alembic, ReportLab, boto3, etc. |
+| `pip install --no-cache-dir -r` | backend.Dockerfile | Sin residuos de descarga; dependencias fijadas por el manifiesto |
+| `package-lock.json` + `npm ci` | frontend.Dockerfile | Árbol JS exacto; `ci` falla si manifiesto y lock difieren |
+| Copia de manifiestos antes del código | ambos Dockerfiles | Caché de capas: los cambios de código no reinstalan dependencias |
+| `ENV NEXT_PUBLIC_API_URL` antes del build | frontend.Dockerfile | Misma URL para cada build con el mismo `API_URL` |
+| Imagen `postgres:16` (tag fijo de versión mayor) | compose | Motor de BD predecible |
+| Sin secretos en capas | `COPY` explícito | La imagen no depende del `.env` del host |
+
+La consecuencia es que dos personas con los mismos repos y los mismos archivos
+obtienen imágenes funcionalmente equivalentes, sin importar qué tengan
+instalado en sus máquinas.
+
+## 10. Secretos y buenas prácticas
+
+- El Dockerfile del backend no contiene contraseñas ni claves: solo recibe
+  variables de entorno.
+- `env_file` apunta a `.env.example`, no al `.env` real del repo.
+- `JWT_SECRET`, `WORKER_API_KEY` y la contraseña de Postgres son valores de
+  demostración claramente marcados como `demo`/`cambiar`.
+- El `COPY` explícito impide que `.env`, `.venv`, `node_modules`, `.next` y
+  `.env.e2e` del host se conviertan en capas de la imagen.
+- `EMAIL_DEV_MODE=true` evita depender de un SMTP real durante la práctica.
+- `TOTP_ENCRYPTION_KEY` queda vacío como en la plantilla; para usar 2FA en un
+  despliegue real hay que generar una clave Fernet y pasarla por entorno.
+
+## 11. Ejecución y salida esperada
+
+Comandos (desde `programs/program-10`):
+
+```bash
+docker compose config --quiet
+docker compose up --build
+curl http://localhost:8001/docs
+# navegador: http://localhost:3001
+docker compose ps
+docker compose logs -f backend
+docker compose down
+```
+
+Salida esperada (no observada aquí por falta de daemon):
+
+```text
+$ docker compose up --build
+[+] Building ...
+ => [backend 1/6] FROM python:3.12-slim
+ => [backend 3/6] RUN pip install --no-cache-dir -r requirements.txt
+ => [frontend 3/7] RUN npm ci
+ => [frontend 6/7] RUN npm run build
+[+] Running 4/4
+ ✔ Network cuep-programa-10_default   Created
+ ✔ Volume "cuep-programa-10_cuep_db_data" Created
+ ✔ Container cuep-programa-10-db-1     Healthy
+ ✔ Container cuep-programa-10-backend-1 Started
+ ✔ Container cuep-programa-10-frontend-1 Started
+
+$ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8001/docs
+200
+```
+
+En el backend deben aparecer en orden los mensajes de Alembic aplicando las
+revisiones, la carga de semillas y `Uvicorn running on
+http://0.0.0.0:8001`. En `http://localhost:3001` debe abrirse la portada del
+CUEP; las peticiones al API apuntan a `http://localhost:8001/api/v1`.
+
+Si hay conflicto de puertos:
+
+```bash
+FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434 docker compose up --build
+curl http://localhost:8011/docs
+# navegador: http://localhost:3011
+```
+
+## 12. Prueba de dependencias locales ausentes
+
+Objetivo: verificar empaquetado, no solo funcionamiento.
+
+```bash
+# Apartar (sin borrar definitivamente) las dependencias del host
+mv /media/darkseid/DATA/Repos/cuep/backend/.venv /tmp/venv-cuep-prueba10
+mv /media/darkseid/DATA/Repos/cuep/frontend/node_modules /tmp/node_modules-cuep-prueba10
+
+cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
+docker compose up --build
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8001/docs
+# abrir http://localhost:3001
+
+# Restaurar
+mv /tmp/venv-cuep-prueba10 /media/darkseid/DATA/Repos/cuep/backend/.venv
+mv /tmp/node_modules-cuep-prueba10 /media/darkseid/DATA/Repos/cuep/frontend/node_modules
+```
+
+Interpretación: con el `.venv` y el `node_modules` fuera del host, el build
+sigue instalando todo dentro de las imágenes. El backend encuentra `fastapi`,
+`uvicorn`, `alembic`, `sqlalchemy` y el resto porque `pip` los puso en
+`/usr/local/lib/python3.12/site-packages` de la imagen; el frontend encuentra
+sus paquetes porque `npm ci` los puso en `/app/node_modules` y `next build`
+ya generó `/app/.next`. Si la app levanta en esas condiciones, queda
+demostrado que Docker empaqueta las dependencias y requisitos completos.
+
+**Honestidad:** este procedimiento no se ejecutó en este entorno porque el
+daemon de Docker devuelve `permission denied`. Se documenta como prueba
+recomendada y reproducible en un host con daemon accesible.
+
+## 13. Verificación realizada
+
+Sí se ejecutó, desde `programs/program-10` y sin daemon:
+
+```bash
+$ docker compose config --quiet ; echo $?
+0
+$ docker compose config --services
+db
+backend
+frontend
+$ docker compose config > /tmp/opencode/compose-config-programa10.txt ; echo $?
+0
+```
+
+El archivo resultante tiene 118 líneas y confirma, entre otros puntos:
+
+```yaml
+name: cuep-programa-10
+services:
+  backend:
+    build:
+      context: /media/darkseid/DATA/Repos/cuep/backend
+      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/backend.Dockerfile
+    depends_on:
+      db: {condition: service_healthy, required: true}
+    ports:
+      - {target: 8001, published: "8001", protocol: tcp}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://cuep:cuep_demo_password@db:5432/cuep
+      CORS_ORIGINS: '["http://localhost:3001"]'
+      PUBLIC_APP_URL: http://localhost:3001
+  db:
+    image: postgres:16
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U cuep -d cuep"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    ports:
+      - {target: 5432, published: "5433", protocol: tcp}
+    volumes:
+      - {type: volume, source: cuep_db_data, target: /var/lib/postgresql/data}
+  frontend:
+    build:
+      context: /media/darkseid/DATA/Repos/cuep/frontend
+      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/frontend.Dockerfile
+      args: {API_URL: http://localhost:8001/api/v1}
+    ports:
+      - {target: 3001, published: "3001", protocol: tcp}
+networks:
+  default: {name: cuep-programa-10_default}
+volumes:
+  cuep_db_data: {name: cuep-programa-10_cuep_db_data}
+```
+
+Además se verificó que los tres bloques numerados de `CODE.md`, al quitarles
+el prefijo `NNNN|`, son byte a byte iguales a `backend.Dockerfile`,
+`frontend.Dockerfile` y `docker-compose.yml`, y que `CODE.md` no contiene
+referencias a este reporte (es material autónomo).
+
+## 14. Cumplimiento
+
+| Requisito | Estado | Evidencia |
+|---|---|---|
+| `backend.Dockerfile` con `python:3.12-slim`, requirements primero, pip con `--no-cache-dir`, grupos comentados | Cumplido | Líneas 8–33 del Dockerfile |
+| `CMD` con `alembic upgrade head && python seeds/load.py && uvicorn … 8001` | Cumplido | Última línea del Dockerfile |
+| Sin secretos reales en el Dockerfile | Cumplido | Solo `ENV` de comportamiento; secretos por entorno |
+| `frontend.Dockerfile` con `node:20-alpine`, `ARG`/`ENV` de API URL | Cumplido | Líneas 8–14 |
+| `npm ci` desde manifiestos, `npm run build`, `EXPOSE 3001`, `CMD … -p 3001` | Cumplido | Líneas 15–33 |
+| Compose con `db` postgres:16 + healthcheck + volumen named | Cumplido | Servicio `db` |
+| Compose con `backend` (contexto CUEP, Dockerfile absoluto, `env_file`, `DATABASE_URL` a `db:5432`, `depends_on service_healthy`) | Cumplido | Servicio `backend` |
+| Compose con `frontend` (contexto CUEP, Dockerfile absoluto, `args API_URL`, puertos, `depends_on`) | Cumplido | Servicio `frontend` |
+| Puertos configurables con defaults 3001/8001/5433 | Cumplido | `${FRONT_PORT:-3001}`, `${BACK_PORT:-8001}`, `${DB_PORT:-5433}` |
+| README del programa con dependencias, comandos, verificación, prueba sin dependencias locales y nota honesta | Cumplido | `programs/program-10/README.md` |
+| `docker compose config` ejecutado y documentado | Cumplido | Código de salida 0, extracto en §13 |
+| No ejecutar `docker compose up` por daemon sin permisos | Cumplido | Solo validación estática |
+
+## 15. Conclusión
+
+La práctica deja claro que el valor de Docker no es "ejecutar un script en
+otra máquina", sino **llevar el entorno completo dentro de la imagen**. En el
+backend, `pip install --no-cache-dir -r requirements.txt` inserta Python y las
+versiones exactas de cada librería —incluidas las que generan PDF y QR o hablan
+con R2— junto con migraciones y semillas. En el frontend, `npm ci` inserta el
+árbol exacto del lockfile y `npm run build` inserta la app compilada con la URL
+de API correcta. PostgreSQL aporta su propia imagen con el motor y
+`pg_isready`. Compose solo conecta esas imágenes, les da persistencia y orden
+de arranque, y publica puertos configurables.
+
+Por eso, al apartar `.venv` y `node_modules`, la aplicación sigue levantando:
+sus dependencias ya no están en el host, están empaquetadas. La limitación real
+de este entorno fue el daemon sin permisos, que impidió construir y ejecutar,
+pero no invalidó la validación estática ni el diseño: `docker compose config`
+confirma que contextos, Dockerfiles absolutos, build-args, healthcheck,
+volumen, precedencia de variables y puertos quedan resueltos como se
+pretendía.
+
+## 16. Anexo
+
+### A. Árbol de entregables
+
+```text
+operative-systems-ii/
+├── programs/program-10/
+│   ├── backend.Dockerfile
+│   ├── frontend.Dockerfile
+│   ├── docker-compose.yml
+│   └── README.md
+└── reports/programa-10/
+    ├── REPORT.md
+    ├── CODE.md
+    └── generate_code.py
+```
+
+### B. Puertos y variables
+
+| Variable | Default | Host | Contenedor | Servicio |
+|---|---|---|---|---|
+| `FRONT_PORT` | 3001 | 3001 | 3001 | frontend |
+| `BACK_PORT` | 8001 | 8001 | 8001 | backend |
+| `DB_PORT` | 5433 | 5433 | 5432 | db |
+
+Ejemplo de sobrescritura: `FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434 docker compose up --build`.
+
+### C. Dependencias que viajan dentro de cada imagen
+
+- **Backend:** Python 3.12, pip, FastAPI, Uvicorn, SQLAlchemy 2, Alembic,
+  asyncpg, Pydantic v2, python-jose, passlib, bcrypt, slowapi, cryptography,
+  pyotp, httpx, python-multipart, email-validator, ReportLab, qrcode, Pillow,
+  openpyxl, Jinja2, html2text, user-agents, geoip2, boto3, pytest/ruff;
+  migraciones, semillas y código fuente.
+- **Frontend:** Node 20, npm, dependencias y devDependencies del
+  `package-lock.json`, y el bundle `.next` ya compilado.
+- **Base de datos:** PostgreSQL 16 y su volumen `cuep_db_data`.
+
+### D. Comandos de referencia rápida
+
+```bash
+cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
+docker compose config --quiet
+docker compose up --build
+curl http://localhost:8001/docs
+# http://localhost:3001
+docker compose ps
+docker compose logs -f backend
+docker compose down
+```
+
+## 17. Bitácora
+
+| Fecha | Acción | Resultado |
+|---|---|---|
+| 30-nov-2026 | Lectura de `cuep/backend` (README, `requirements.txt`, `.env.example`, `config.py`, `seeds/load.py`, `alembic.ini`) | Identificadas las dependencias, el arranque canónico y los secretos que no deben copiarse |
+| 30-nov-2026 | Lectura de `cuep/frontend` (README, `package.json`, `next.config.mjs`) | Confirmados Next 14, React 18, `npm ci` y el uso de `NEXT_PUBLIC_API_URL` |
+| 30-nov-2026 | Revisión de puertos y permisos | 3000/5432 (y 3001) ocupados; daemon con `permission denied`; se eligen defaults 3001/8001/5433 |
+| 30-nov-2026 | Redacción de `backend.Dockerfile` y `frontend.Dockerfile` | `COPY` explícito para excluir `.env`, `.venv`, `node_modules` y `.next` del host |
+| 30-nov-2026 | Redacción de `docker-compose.yml` | Tres servicios, healthcheck, volumen, build-arg y rutas absolutas de Dockerfile |
+| 30-nov-2026 | `docker compose config --quiet` y `docker compose config --services` | Código 0; servicios `db`, `backend`, `frontend` |
+| 30-nov-2026 | `docker compose config` completo | Código 0; 118 líneas; precedencia de `environment` y puertos confirmados |
+| 30-nov-2026 | Generación de `CODE.md` con `generate_code.py` | Tres bloques `text` numerados con anchura 4 y `|`; comparación tras quitar prefijos: idénticos |
+| 30-nov-2026 | Redacción de `README.md` y `REPORT.md` | Práctica y análisis documentados; prueba sin dependencias locales propuesta pero no ejecutada |

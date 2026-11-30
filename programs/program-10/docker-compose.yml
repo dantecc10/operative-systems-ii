@@ -1,0 +1,65 @@
+# ---------------------------------------------------------------------------
+# Programa 10 · CUEP en contenedores
+# Los Dockerfiles viven en ESTE repo (operative-systems-ii), por eso se pasan
+# por ruta ABSOLUTA. Los contextos de build son los repos hermanos cuep/backend
+# y cuep/frontend. `docker compose config` valida este archivo sin daemon.
+# ---------------------------------------------------------------------------
+name: cuep-programa-10
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cuep
+      POSTGRES_PASSWORD: cuep_demo_password
+      POSTGRES_DB: cuep
+    ports:
+      - "${DB_PORT:-5433}:5432"
+    volumes:
+      - cuep_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cuep -d cuep"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  backend:
+    build:
+      context: /media/darkseid/DATA/Repos/cuep/backend
+      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/backend.Dockerfile
+    # Sólo valores DEMO del propio .env.example del proyecto; sin secretos reales.
+    env_file:
+      - /media/darkseid/DATA/Repos/cuep/backend/.env.example
+    environment:
+      ENVIRONMENT: development
+      # `environment` gana a `env_file`: apunta al servicio db, no a localhost.
+      DATABASE_URL: postgresql+asyncpg://cuep:cuep_demo_password@db:5432/cuep
+      PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-3001}
+      CORS_ORIGINS: '["http://localhost:${FRONT_PORT:-3001}"]'
+      CUEP_API_URL: http://localhost:${BACK_PORT:-8001}
+      EMAIL_DEV_MODE: "true"
+      JWT_SECRET: demo-jwt-secret-cambiar-en-produccion-1234567890
+      WORKER_API_KEY: demo-worker-key-cambiar-en-produccion
+    ports:
+      - "${BACK_PORT:-8001}:8001"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: /media/darkseid/DATA/Repos/cuep/frontend
+      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/frontend.Dockerfile
+      args:
+        API_URL: http://localhost:${BACK_PORT:-8001}/api/v1
+    ports:
+      - "${FRONT_PORT:-3001}:3001"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  cuep_db_data:
