@@ -12,7 +12,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: cuep
-      POSTGRES_PASSWORD: cuep_demo_password
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-cuep_demo_password}
       POSTGRES_DB: cuep
     ports:
       - "${DB_PORT:-5434}:5432"
@@ -35,7 +35,7 @@ services:
     environment:
       ENVIRONMENT: development
       # `environment` gana a `env_file`: apunta al servicio db, no a localhost.
-      DATABASE_URL: postgresql+asyncpg://cuep:cuep_demo_password@db:5432/cuep
+      DATABASE_URL: postgresql+asyncpg://cuep:${DB_PASSWORD:-cuep_demo_password}@db:5432/cuep
       PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-2014}
       CORS_ORIGINS: '["http://localhost:${FRONT_PORT:-2014}"]'
       CUEP_API_URL: http://localhost:${BACK_PORT:-2013}

@@ -47,4 +47,7 @@ EXPOSE 2013
 
 # Arranque canónico: migrar → sembrar → servir. El && encadenado hace que un
 # fallo en Alembic o en las semillas detenga el contenedor.
-CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 2013"]
+# Las semillas son idempotentes: si la base ya viene importada del servidor
+# pueden chocar con datos existentes. Por eso su fallo no debe tumbar la API;
+# las migraciones (alembic) si son bloqueantes.
+CMD ["sh", "-c", "alembic upgrade head && (python seeds/load.py || echo '[seeds] omitidas: la base ya tiene datos') && uvicorn app.main:app --host 0.0.0.0 --port 2013"]

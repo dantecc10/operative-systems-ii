@@ -190,7 +190,11 @@ Porque el servidor de desarrollo tiene PostgreSQL 17 y la imagen del compose usa
 
 ### ¿Qué secretos copia el script y dónde quedan?
 
-Copia el `.env` real completo: `DATABASE_URL` (con su contraseña), `JWT_SECRET`, `TOTP_ENCRYPTION_KEY`, `R2_*`, `SMTP_*`, `TEXTBEE_*`, `SMS_*`. Solo reescribe el host de la base (`db:5432`) y las URLs locales. Todo queda en `.env.dev-import` con permisos `600`, en `backups/cuep-dev.sql` y en `docker-compose.dev-data.override.yml`; los tres están en el `.gitignore` del programa, así que nunca se commitean. La contraseña se pasa a Compose por una variable de entorno, no por el YAML.
+Copia el `.env` real completo: `DATABASE_URL`, `JWT_SECRET`, `TOTP_ENCRYPTION_KEY`, `R2_*`, `SMTP_*`, `TEXTBEE_*`, `SMS_*`. Reescribe la `DATABASE_URL` para que apunte al servicio `db:5432` **con la contraseña local** (`DB_PASSWORD`), porque el rol `cuep` del contenedor no tiene la contraseña del servidor; tras restaurar, el script ejecuta `ALTER ROLE cuep WITH PASSWORD ...` para que rol y Compose coincidan. Todo queda en `.env.dev-import` con permisos `600`, en `backups/cuep-dev.sql` y en `docker-compose.dev-data.override.yml`; los tres están en el `.gitignore` del programa, así que nunca se commitean.
+
+### ¿Por qué la API no arrancaba aunque el frontend sí?
+
+Porque el `.env` importado traía la contraseña de base de datos del **servidor**, mientras que el volumen local de PostgreSQL tiene la del compose. El backend fallaba al conectar y moría antes de levantar Uvicorn, así que el puerto `2013` no escuchaba (el front respondía igual porque no depende de la API para renderizar). Se diagnostica con `psql -h 127.0.0.1 -p 5434 -U cuep -d cuep` (falla con `password authentication failed`) y se arregla alineando la contraseña del rol con `DB_PASSWORD`. Como defensa extra, el `CMD` del backend ejecuta las semillas con `||` en lugar de `&&`: si chocan con la base importada, la API sigue levantando.
 
 ### ¿El daemon me pide sudo? ¿Y si el puerto está ocupado?
 

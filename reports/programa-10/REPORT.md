@@ -814,7 +814,42 @@ Verificación realizada aquí: `bash -n`, descarga real del SQL (27 MB) y
 `docker compose config --quiet` con el override. No se levantó el stack porque
 el daemon Docker no es accesible en este equipo.
 
-### 17.1 Ajustes derivados de la ejecución real
+### 17.1 El fallo real: contraseña de la base y API caída
+
+En la primera ejecución completa del script, el frontend se renderizó en
+`2014` pero la API no escuchaba en `2013`. La causa no era el empaquetado
+—las dos imágenes se construyeron bien y la base se restauró con sus 15
+usuarios reales— sino la **credencial de la base de datos**:
+
+- el `.env` importado traía `DATABASE_URL` con la contraseña **del servidor**;
+- el contenedor `db` crea su rol `cuep` con la contraseña del compose, y el
+  volumen ya inicializado conserva esa contraseña;
+- el backend arrancaba con la contraseña equivocada, fallaba `alembic` y el
+  contenedor moría antes de levantar Uvicorn, por eso el puerto `2013` no
+  escuchaba.
+
+Comprobación directa: `psql` con la contraseña importada devolvía
+`FATAL: password authentication failed for user "cuep"`, y con la contraseña
+del compose devolvía `15` usuarios.
+
+La corrección aplicada al script:
+
+1. `DATABASE_URL` se reescribe con host `db:5432` **y contraseña local**
+   (`DB_PASSWORD`, por defecto `cuep_demo_password`).
+2. Tras restaurar, el script ejecuta `ALTER ROLE cuep WITH PASSWORD ...` para
+   que el rol coincida siempre con la variable `DB_PASSWORD` que usa Compose.
+3. `docker-compose.yml` interpola `${DB_PASSWORD:-cuep_demo_password}` tanto en
+   `POSTGRES_PASSWORD` como en `DATABASE_URL`, así ambos valores no pueden
+   divergir.
+4. El `CMD` del backend deja de encadenar las semillas con `&&`: ahora es
+   `alembic upgrade head && (python seeds/load.py || echo '...') && uvicorn ...`,
+   de modo que un conflicto de semillas sobre una base ya importada no vuelve
+   a tumbar la API.
+
+Con esto, la API levanta con los datos reales y, si en algún momento las
+semillas chocan, el backend sigue sirviendo.
+
+### 17.2 Ajustes derivados de la ejecución real
 
 Al ejecutar el stack en un equipo con el daemon restringido aparecieron tres
 incidencias que el script y la documentación ya contemplan:

@@ -240,9 +240,11 @@ cd programs/program-10
 - `backups/cuep-dev.sql`, `.env.dev-import` y
   `docker-compose.dev-data.override.yml` están ignorados por Git. **Ningún
   secreto ni dato real se versiona**: se descargan al ejecutar el script.
-- El `DATABASE_URL` importado se reescribe solo en el host (`db:5432`); la
-  contraseña real se conserva y se inyecta a Compose mediante una variable de
-  entorno, nunca en el YAML.
+- El `DATABASE_URL` importado se reescribe por completo: host `db:5432` y
+  contraseña local (`DB_PASSWORD`, por defecto `cuep_demo_password`). La
+  contraseña del servidor no sirve en el contenedor, porque el rol `cuep` local
+  tiene la del volumen; el script además ejecuta `ALTER ROLE cuep WITH PASSWORD
+  ...` tras restaurar para que ambos coincidan siempre.
 - **ADVERTENCIA:** el script no pide confirmación. Al levantar el stack se
   copian `SMTP_*` y `TEXTBEE_*` reales, así que los correos y SMS que genere la
   aplicación serán reales y llegarán a personas reales. La restauración usa

@@ -16,6 +16,11 @@ set -euo pipefail
 SSH_TARGET="${SSH_TARGET:-root@castelancarpinteyro.com}"
 REMOTE_REPO="${REMOTE_REPO:-/opt/cuep}"
 REMOTE_DB="${REMOTE_DB:-cuep}"
+# Contrasena del rol local 'cuep' en el contenedor. Debe coincidir con la que
+# usa docker-compose (variable DB_PASSWORD). NO es la del servidor: la base
+# local se recrea desde el volcado, asi que su contrasena es la del contenedor.
+DB_PASSWORD="${DB_PASSWORD:-cuep_demo_password}"
+export DB_PASSWORD
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 APP_DIR="$ROOT_DIR/programs/program-10"
@@ -29,10 +34,10 @@ die() { printf '[importar-dev] ERROR: %s\n' "$*" >&2; exit 1; }
 
 # En algunos equipos el daemon solo es accesible con sudo. Se detecta una vez
 # y se reutiliza en todas las llamadas a Compose. sudo -E conserva variables
-# como FRONT_PORT o CUEP_IMPORT_DATABASE_URL.
+# como FRONT_PORT o DB_PASSWORD.
 DOCKER_SUDO=()
 if ! docker info >/dev/null 2>&1; then
-    DOCKER_SUDO=(sudo -E env "CUEP_IMPORT_DATABASE_URL=${CUEP_IMPORT_DATABASE_URL:-}")
+    DOCKER_SUDO=(sudo -E env "DB_PASSWORD=$DB_PASSWORD")
     log "El daemon no es accesible sin sudo; se usara 'sudo -E env' para Docker."
 fi
 
@@ -62,12 +67,13 @@ do_env() {
         "cat '$REMOTE_REPO/backend/.env'" > "$DEV_ENV.tmp"
     chmod 600 "$DEV_ENV.tmp"
 
-    python3 - "$DEV_ENV.tmp" "$DEV_ENV" "${BACK_PORT:-2013}" "${FRONT_PORT:-2014}" <<'PY'
+    python3 - "$DEV_ENV.tmp" "$DEV_ENV" "${BACK_PORT:-2013}" "${FRONT_PORT:-2014}" "$DB_PASSWORD" <<'PY'
 import re
 import sys
 
 entrada, salida = sys.argv[1], sys.argv[2]
 back_port, front_port = sys.argv[3], sys.argv[4]
+db_password = sys.argv[5]
 lineas = open(entrada, encoding="utf-8").read().splitlines()
 
 def poner(clave, valor):
@@ -80,8 +86,13 @@ def poner(clave, valor):
 
 for i, linea in enumerate(lineas):
     if linea.startswith("DATABASE_URL="):
-        # Solo se cambia el host: se conserva el usuario y la contrasena reales.
-        lineas[i] = re.sub(r"@[^/@]+:5432/", "@db:5432/", linea)
+        # Host -> servicio db del compose y contrasena -> la del contenedor.
+        # La contrasena del servidor no sirve aqui: la base local se recrea
+        # desde el volcado y su rol 'cuep' tiene la contrasena local.
+        m = re.match(r"^DATABASE_URL=postgresql\+asyncpg://([^:]+):[^@]*@([^/]+)/(.+)$", linea)
+        if m:
+            usuario, _host, base = m.group(1), m.group(2), m.group(3)
+            lineas[i] = f"DATABASE_URL=postgresql+asyncpg://{usuario}:{db_password}@db:5432/{base}"
 
 poner("CUEP_API_URL", f"http://localhost:{back_port}")
 poner("PUBLIC_APP_URL", f"http://localhost:{front_port}")
@@ -100,10 +111,6 @@ services:
   backend:
     env_file:
       - ./.env.dev-import
-    environment:
-      # La contrasena real viaja dentro de .env.dev-import; Compose la lee
-      # desde la variable exportada por el script, nunca desde este archivo.
-      DATABASE_URL: \${CUEP_IMPORT_DATABASE_URL}
   frontend:
     build:
       args:
@@ -112,17 +119,16 @@ YAML
     log "Override generado en $OVERRIDE"
 }
 
-exportar_url() {
-    [[ -f "$DEV_ENV" ]] || die "Falta $DEV_ENV; ejecuta primero 'env'."
-    CUEP_IMPORT_DATABASE_URL="$(grep -m1 '^DATABASE_URL=' "$DEV_ENV" | cut -d= -f2-)"
-    export CUEP_IMPORT_DATABASE_URL
+exportar_password() {
+    export DB_PASSWORD
     if [[ ${#DOCKER_SUDO[@]} -gt 0 ]]; then
-        DOCKER_SUDO=(sudo -E env "CUEP_IMPORT_DATABASE_URL=$CUEP_IMPORT_DATABASE_URL")
+        DOCKER_SUDO=(sudo -E env "DB_PASSWORD=$DB_PASSWORD")
     fi
 }
 
 do_restore() {
     [[ -s "$DUMP" ]] || die "Falta el dump; ejecuta primero 'dump'."
+    exportar_password
     log "Levantando solo el servicio db ..."
     compose_base up -d db
 
@@ -137,6 +143,14 @@ do_restore() {
     log "Restaurando SQL con --clean (esto REEMPLAZA la base local) ..."
     compose_base exec -T db psql -U cuep -d cuep < "$DUMP"
 
+    # El rol 'cuep' del contenedor conserva la contrasena con la que se creo el
+    # volumen. Se fija a la misma DB_PASSWORD que usa docker-compose para que
+    # el backend pueda autenticarse por TCP contra 'db'.
+    log "Alineando la contrasena del rol local con DB_PASSWORD ..."
+    compose_base exec -T db psql -U cuep -d postgres <<SQL
+ALTER ROLE cuep WITH PASSWORD '$DB_PASSWORD';
+SQL
+
     local tablas
     tablas="$(compose_base exec -T db psql -U cuep -d cuep -Atc \
         "select count(*) from information_schema.tables where table_schema='public'")"
@@ -144,7 +158,7 @@ do_restore() {
 }
 
 do_up() {
-    exportar_url
+    exportar_password
     log "ADVERTENCIA: SMTP y TextBee reales activos; puede enviar correos y SMS reales."
     log "Levantando el stack con el entorno importado ..."
     compose_import up --build -d
@@ -152,7 +166,7 @@ do_up() {
 }
 
 do_status() {
-    exportar_url
+    exportar_password
     log "Servicios del stack importado:"
     compose_import ps || true
 }
@@ -167,7 +181,7 @@ do_all() {
 case "${1:-all}" in
     dump)    do_dump ;;
     env)     do_env ;;
-    restore) exportar_url; do_restore ;;
+    restore) do_restore ;;
     up)      do_up ;;
     status)  do_status ;;
     all)     do_all ;;
