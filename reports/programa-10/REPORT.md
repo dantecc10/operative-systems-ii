@@ -1085,6 +1085,11 @@ docker compose logs --tail 50 backend   # últimas 50 líneas, sin seguir
 | **Apagar y limpiar** | `docker compose down` | conserva el volumen `cuep_db_data` |
 | **Apagar y borrar la base** | `docker compose down --volumes` | borra también los datos |
 
+> `stop`/`start` **reutilizan los contenedores existentes**: no aplican
+> cambios del `docker-compose.yml`. Si acabas de cambiar el compose (por ejemplo,
+> un `healthcheck` nuevo), usa `docker compose up -d --force-recreate` para que
+> los contenedores se vuelvan a crear con la configuración actual.
+
 Para volver a levantar tras un `down`, el build se reutiliza desde la caché:
 
 ```bash
@@ -1121,6 +1126,30 @@ docker compose up -d
 ---
 
 ### 18.9. Problemas frecuentes
+
+### `Bind for 0.0.0.0:2013/tcp: address already in use`
+
+El puerto ya está ocupado en el host. Suele ser la API ejecutada **fuera de
+Docker** (por ejemplo `scripts/backend-host.sh`) o un contenedor anterior:
+
+```bash
+sudo ss -ltnp | grep 2013
+```
+
+Detén ese proceso y vuelve a levantar:
+
+```bash
+sudo docker compose up -d
+```
+
+### `container ... has no healthcheck configured`
+
+El contenedor se creó con una versión anterior del `docker-compose.yml` (sin el
+`healthcheck` del backend) y `start` no lo recrea. Obliga a recrear:
+
+```bash
+sudo docker compose up -d --force-recreate --build
+```
 
 ### `permission denied while trying to connect to the docker API`
 

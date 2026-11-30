@@ -23,6 +23,29 @@ DB_PASSWORD="${DB_PASSWORD:-cuep_demo_password}"
 log() { printf '[backend-host] %s\n' "$*"; }
 die() { printf '[backend-host] ERROR: %s\n' "$*" >&2; exit 1; }
 
+# Evita pelearse con el contenedor del backend por el mismo puerto.
+if python3 - "$BACK_PORT" <<'PY'
+import socket, sys
+puerto = int(sys.argv[1])
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("0.0.0.0", puerto))
+except OSError:
+    sys.exit(0)
+finally:
+    s.close()
+sys.exit(1)
+PY
+then
+    log "AVISO: el puerto $BACK_PORT ya esta ocupado."
+    log "       Quien lo ocupa:  sudo ss -ltnp | grep $BACK_PORT"
+    log "       Si es el contenedor 'backend', deténlo con:"
+    log "         docker compose stop backend"
+    log "       Si es esta misma API en el host, no la vuelvas a levantar."
+    exit 1
+fi
+
 [[ -f "$DEV_ENV" ]] || die "Falta $DEV_ENV; ejecuta antes './scripts/importar-dev.sh env'."
 [[ -x "$CUEP_BACKEND/.venv/bin/uvicorn" ]] || die "No encuentro el venv en $CUEP_BACKEND/.venv"
 

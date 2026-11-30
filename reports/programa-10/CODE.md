@@ -598,7 +598,7 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
  173 | esac
 ```
 
-### scripts/backend-host.sh (46 líneas)
+### scripts/backend-host.sh (69 líneas)
 
 ```bash
    1 | #!/usr/bin/env bash
@@ -626,27 +626,50 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   23 | log() { printf '[backend-host] %s\n' "$*"; }
   24 | die() { printf '[backend-host] ERROR: %s\n' "$*" >&2; exit 1; }
   25 | 
-  26 | [[ -f "$DEV_ENV" ]] || die "Falta $DEV_ENV; ejecuta antes './scripts/importar-dev.sh env'."
-  27 | [[ -x "$CUEP_BACKEND/.venv/bin/uvicorn" ]] || die "No encuentro el venv en $CUEP_BACKEND/.venv"
-  28 | 
-  29 | log "Levantando la API de CUEP en el host, puerto $BACK_PORT"
-  30 | log "Base de datos: contenedor db en 127.0.0.1:$DB_PORT"
-  31 | log "Front (contenedor): http://localhost:${FRONT_PORT:-2014}"
-  32 | 
-  33 | cd "$CUEP_BACKEND"
-  34 | exec ./.venv/bin/python - <<PY
-  35 | from dotenv import load_dotenv
-  36 | import os
-  37 | 
-  38 | load_dotenv("$DEV_ENV")
-  39 | os.environ["DATABASE_URL"] = "postgresql+asyncpg://cuep:${DB_PASSWORD}@127.0.0.1:${DB_PORT}/cuep"
-  40 | os.environ["CUEP_API_URL"] = "http://localhost:${BACK_PORT}"
-  41 | os.environ.setdefault("PUBLIC_APP_URL", "http://localhost:${FRONT_PORT:-2014}")
-  42 | os.environ["CORS_ORIGINS"] = '["http://localhost:${FRONT_PORT:-2014}"]'
-  43 | 
-  44 | import uvicorn
-  45 | uvicorn.run("app.main:app", host="0.0.0.0", port=${BACK_PORT}, log_level="info")
-  46 | PY
+  26 | # Evita pelearse con el contenedor del backend por el mismo puerto.
+  27 | if python3 - "$BACK_PORT" <<'PY'
+  28 | import socket, sys
+  29 | puerto = int(sys.argv[1])
+  30 | s = socket.socket()
+  31 | s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+  32 | try:
+  33 |     s.bind(("0.0.0.0", puerto))
+  34 | except OSError:
+  35 |     sys.exit(0)
+  36 | finally:
+  37 |     s.close()
+  38 | sys.exit(1)
+  39 | PY
+  40 | then
+  41 |     log "AVISO: el puerto $BACK_PORT ya esta ocupado."
+  42 |     log "       Quien lo ocupa:  sudo ss -ltnp | grep $BACK_PORT"
+  43 |     log "       Si es el contenedor 'backend', deténlo con:"
+  44 |     log "         docker compose stop backend"
+  45 |     log "       Si es esta misma API en el host, no la vuelvas a levantar."
+  46 |     exit 1
+  47 | fi
+  48 | 
+  49 | [[ -f "$DEV_ENV" ]] || die "Falta $DEV_ENV; ejecuta antes './scripts/importar-dev.sh env'."
+  50 | [[ -x "$CUEP_BACKEND/.venv/bin/uvicorn" ]] || die "No encuentro el venv en $CUEP_BACKEND/.venv"
+  51 | 
+  52 | log "Levantando la API de CUEP en el host, puerto $BACK_PORT"
+  53 | log "Base de datos: contenedor db en 127.0.0.1:$DB_PORT"
+  54 | log "Front (contenedor): http://localhost:${FRONT_PORT:-2014}"
+  55 | 
+  56 | cd "$CUEP_BACKEND"
+  57 | exec ./.venv/bin/python - <<PY
+  58 | from dotenv import load_dotenv
+  59 | import os
+  60 | 
+  61 | load_dotenv("$DEV_ENV")
+  62 | os.environ["DATABASE_URL"] = "postgresql+asyncpg://cuep:${DB_PASSWORD}@127.0.0.1:${DB_PORT}/cuep"
+  63 | os.environ["CUEP_API_URL"] = "http://localhost:${BACK_PORT}"
+  64 | os.environ.setdefault("PUBLIC_APP_URL", "http://localhost:${FRONT_PORT:-2014}")
+  65 | os.environ["CORS_ORIGINS"] = '["http://localhost:${FRONT_PORT:-2014}"]'
+  66 | 
+  67 | import uvicorn
+  68 | uvicorn.run("app.main:app", host="0.0.0.0", port=${BACK_PORT}, log_level="info")
+  69 | PY
 ```
 
 ## 2. Instrucciones y claves explicadas
