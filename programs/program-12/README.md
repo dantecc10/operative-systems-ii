@@ -1,5 +1,10 @@
 # Programa 12 — red de 4 nodos con servidor tolerante a fallos
 
+> **¿No sabes por dónde empezar?** Tienes una guía paso a paso en
+> `reports/programa-12/GUIA_DE_USO.md` (y como sección 13 del reporte): qué es
+> el programa, cómo levantarlo sin Docker y con Docker, el guion de la
+> presentación y cómo leer los logs.
+
 Cuatro nodos (`N#1` … `N#4`) se comunican por TCP y se vigilan con heartbeats UDP. El servidor activo es siempre el **menor ID vivo**. Si el servidor se detiene, cualquier cliente puede asumir el rol; de hecho lo hace automáticamente el menor ID vivo distinto del caído.
 
 ## Archivos
