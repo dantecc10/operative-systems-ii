@@ -47,7 +47,7 @@ EXPLICACIONES = r"""
 
 **`EXPOSE 2013`** (backend.Dockerfile) — Documenta que el proceso escucha en el puerto 2013 dentro de la red de contenedores. No publica nada por sí solo: el mapeo real lo hace `ports` en Compose.
 
-**`CMD`** (backend.Dockerfile) — Proceso principal del contenedor. Encadena en orden las migraciones, la carga idempotente de semillas y el servidor ASGI, pero con `;` en lugar de `&&` y con marcas `[boot]`: el log dice en qué paso va y **un fallo en Alembic o en las semillas ya no tumba la API**, porque solo `uvicorn` debe seguir vivo. Empieza imprimiendo `cwd` y si existe `/app/app`, lo que permite diagnosticar un fallo de importación sin herramientas. El `exec` final reemplaza el shell por Uvicorn para que reciba las señales de forma directa, y `--app-dir /app` refuerza el `PYTHONPATH`.
+**`CMD`** (backend.Dockerfile) — Proceso principal del contenedor. Encadena migraciones, semillas y servidor con `;` (no con `&&`) y con marcas `[boot]`: el log dice en qué paso va y **un fallo en Alembic o en las semillas ya no tumba la API**, porque solo el servidor debe seguir vivo. Arranca con `python -m alembic` y `python -m uvicorn`: la forma `python -m` **sí añade el directorio de trabajo al `sys.path`**, mientras que el script de consola `/usr/local/bin/uvicorn` no lo hace y el paquete `app` quedaría como `ModuleNotFoundError`. `PYTHONPATH=/app` lo refuerza. El `exec` final deja al servidor como proceso principal, que es quien recibe las señales.
 
 **`FROM node:20-alpine`** (frontend.Dockerfile) — imagen base con Node.js 20, npm y la distribución Alpine. Aporta el entorno de ejecución JavaScript y las herramientas de compilación de Next.js.
 
