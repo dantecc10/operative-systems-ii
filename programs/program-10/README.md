@@ -27,8 +27,17 @@ programs/program-10/
 ├── backend.Dockerfile    imagen de la API (pip + migraciones + semillas)
 ├── frontend.Dockerfile   imagen de la web (npm ci + next build)
 ├── docker-compose.yml    orquesta db + backend + frontend
+├── scripts/
+│   ├── importar-dev.sh   trae la base y el .env reales del servidor (fuera de Docker)
+│   ├── stack.sh          control del stack: up / stop / start / status / reset
+│   └── backend-host.sh   vía de escape: solo la API, en el host
 └── README.md             esta guía
 ```
+
+La guía operativa con **comandos puros de Docker Compose** (sin scripts), pensada
+para la presentación, está en
+`reports/programa-10/GUIA_DESPLIEGUE.md` y también como sección 18 dentro de
+`reports/programa-10/REPORT.md`.
 
 Los Dockerfiles viven en **este** repositorio, pero los contextos de build son
 los repositorios hermanos `/media/darkseid/DATA/Repos/cuep/backend` y
