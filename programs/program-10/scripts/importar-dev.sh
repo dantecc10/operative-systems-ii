@@ -27,13 +27,22 @@ BASE_COMPOSE="$APP_DIR/docker-compose.yml"
 log() { printf '[importar-dev] %s\n' "$*"; }
 die() { printf '[importar-dev] ERROR: %s\n' "$*" >&2; exit 1; }
 
+# En algunos equipos el daemon solo es accesible con sudo. Se detecta una vez
+# y se reutiliza en todas las llamadas a Compose. sudo -E conserva variables
+# como FRONT_PORT o CUEP_IMPORT_DATABASE_URL.
+DOCKER_SUDO=()
+if ! docker info >/dev/null 2>&1; then
+    DOCKER_SUDO=(sudo -E env "CUEP_IMPORT_DATABASE_URL=${CUEP_IMPORT_DATABASE_URL:-}")
+    log "El daemon no es accesible sin sudo; se usara 'sudo -E env' para Docker."
+fi
+
 compose_base() {
-    docker compose -f "$BASE_COMPOSE" "$@"
+    "${DOCKER_SUDO[@]}" docker compose -f "$BASE_COMPOSE" "$@"
 }
 
 compose_import() {
     [[ -f "$OVERRIDE" ]] || die "No existe $OVERRIDE; ejecuta primero 'env'."
-    docker compose -f "$BASE_COMPOSE" -f "$OVERRIDE" "$@"
+    "${DOCKER_SUDO[@]}" docker compose -f "$BASE_COMPOSE" -f "$OVERRIDE" "$@"
 }
 
 do_dump() {
@@ -53,11 +62,12 @@ do_env() {
         "cat '$REMOTE_REPO/backend/.env'" > "$DEV_ENV.tmp"
     chmod 600 "$DEV_ENV.tmp"
 
-    python3 - "$DEV_ENV.tmp" "$DEV_ENV" <<'PY'
+    python3 - "$DEV_ENV.tmp" "$DEV_ENV" "${BACK_PORT:-2013}" "${FRONT_PORT:-2014}" <<'PY'
 import re
 import sys
 
 entrada, salida = sys.argv[1], sys.argv[2]
+back_port, front_port = sys.argv[3], sys.argv[4]
 lineas = open(entrada, encoding="utf-8").read().splitlines()
 
 def poner(clave, valor):
@@ -73,8 +83,8 @@ for i, linea in enumerate(lineas):
         # Solo se cambia el host: se conserva el usuario y la contrasena reales.
         lineas[i] = re.sub(r"@[^/@]+:5432/", "@db:5432/", linea)
 
-poner("CUEP_API_URL", "http://localhost:8001")
-poner("PUBLIC_APP_URL", "http://localhost:3001")
+poner("CUEP_API_URL", f"http://localhost:{back_port}")
+poner("PUBLIC_APP_URL", f"http://localhost:{front_port}")
 
 with open(salida, "w", encoding="utf-8") as f:
     f.write("\n".join(lineas) + "\n")
@@ -84,7 +94,7 @@ PY
     chmod 600 "$DEV_ENV"
     log "Entorno importado en $DEV_ENV (chmod 600; no se muestra su contenido)"
 
-    cat > "$OVERRIDE" <<'YAML'
+    cat > "$OVERRIDE" <<YAML
 # Generado por scripts/importar-dev.sh. NO versionar.
 services:
   backend:
@@ -93,11 +103,11 @@ services:
     environment:
       # La contrasena real viaja dentro de .env.dev-import; Compose la lee
       # desde la variable exportada por el script, nunca desde este archivo.
-      DATABASE_URL: ${CUEP_IMPORT_DATABASE_URL}
+      DATABASE_URL: \${CUEP_IMPORT_DATABASE_URL}
   frontend:
     build:
       args:
-        API_URL: http://localhost:8001/api/v1
+        API_URL: http://localhost:${BACK_PORT:-2013}/api/v1
 YAML
     log "Override generado en $OVERRIDE"
 }
@@ -106,6 +116,9 @@ exportar_url() {
     [[ -f "$DEV_ENV" ]] || die "Falta $DEV_ENV; ejecuta primero 'env'."
     CUEP_IMPORT_DATABASE_URL="$(grep -m1 '^DATABASE_URL=' "$DEV_ENV" | cut -d= -f2-)"
     export CUEP_IMPORT_DATABASE_URL
+    if [[ ${#DOCKER_SUDO[@]} -gt 0 ]]; then
+        DOCKER_SUDO=(sudo -E env "CUEP_IMPORT_DATABASE_URL=$CUEP_IMPORT_DATABASE_URL")
+    fi
 }
 
 do_restore() {
@@ -135,7 +148,7 @@ do_up() {
     log "ADVERTENCIA: SMTP y TextBee reales activos; puede enviar correos y SMS reales."
     log "Levantando el stack con el entorno importado ..."
     compose_import up --build -d
-    log "Backend: http://localhost:8001/docs | Frontend: http://localhost:3001"
+    log "Backend: http://localhost:${BACK_PORT:-2013}/docs | Frontend: http://localhost:${FRONT_PORT:-2014}"
 }
 
 do_status() {

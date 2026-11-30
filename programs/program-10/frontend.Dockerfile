@@ -10,7 +10,7 @@ WORKDIR /app
 
 # Next.js sustituye NEXT_PUBLIC_* en tiempo de COMPILACIÓN: por eso la URL de
 # la API se pasa como ARG (build-arg de Compose) y se exporta antes del build.
-ARG API_URL=http://localhost:8001/api/v1
+ARG API_URL=http://localhost:2013/api/v1
 ENV NEXT_PUBLIC_API_URL=$API_URL
 
 # 1) Manifiestos primero: npm ci instala EXACTAMENTE lo que fija el lockfile.
@@ -27,7 +27,7 @@ COPY components.json next-env.d.ts next.config.mjs postcss.config.mjs tailwind.c
 # 3) Compilación de producción DENTRO de la imagen → /app/.next
 RUN npm run build
 
-EXPOSE 3001
+EXPOSE 2014
 
-# `npm run start -- -p 3001` reenvía el puerto a `next start`.
-CMD ["npm", "run", "start", "--", "-p", "3001"]
+# `npm run start -- -p 2014` reenvía el puerto a `next start`.
+CMD ["npm", "run", "start", "--", "-p", "2014"]

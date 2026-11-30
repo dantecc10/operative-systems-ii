@@ -43,8 +43,8 @@ COPY alembic.ini alembic app seeds scripts ./
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-EXPOSE 8001
+EXPOSE 2013
 
 # Arranque canónico: migrar → sembrar → servir. El && encadenado hace que un
 # fallo en Alembic o en las semillas detenga el contenedor.
-CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 8001"]
+CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 2013"]

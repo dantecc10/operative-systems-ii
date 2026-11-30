@@ -15,7 +15,7 @@ services:
       POSTGRES_PASSWORD: cuep_demo_password
       POSTGRES_DB: cuep
     ports:
-      - "${DB_PORT:-5433}:5432"
+      - "${DB_PORT:-5434}:5432"
     volumes:
       - cuep_db_data:/var/lib/postgresql/data
     healthcheck:
@@ -36,14 +36,14 @@ services:
       ENVIRONMENT: development
       # `environment` gana a `env_file`: apunta al servicio db, no a localhost.
       DATABASE_URL: postgresql+asyncpg://cuep:cuep_demo_password@db:5432/cuep
-      PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-3001}
-      CORS_ORIGINS: '["http://localhost:${FRONT_PORT:-3001}"]'
-      CUEP_API_URL: http://localhost:${BACK_PORT:-8001}
+      PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-2014}
+      CORS_ORIGINS: '["http://localhost:${FRONT_PORT:-2014}"]'
+      CUEP_API_URL: http://localhost:${BACK_PORT:-2013}
       EMAIL_DEV_MODE: "true"
       JWT_SECRET: demo-jwt-secret-cambiar-en-produccion-1234567890
       WORKER_API_KEY: demo-worker-key-cambiar-en-produccion
     ports:
-      - "${BACK_PORT:-8001}:8001"
+      - "${BACK_PORT:-2013}:2013"
     depends_on:
       db:
         condition: service_healthy
@@ -54,9 +54,9 @@ services:
       context: /media/darkseid/DATA/Repos/cuep/frontend
       dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/frontend.Dockerfile
       args:
-        API_URL: http://localhost:${BACK_PORT:-8001}/api/v1
+        API_URL: http://localhost:${BACK_PORT:-2013}/api/v1
     ports:
-      - "${FRONT_PORT:-3001}:3001"
+      - "${FRONT_PORT:-2014}:2014"
     depends_on:
       - backend
     restart: unless-stopped

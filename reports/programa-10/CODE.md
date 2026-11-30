@@ -57,11 +57,11 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   43 | ENV PYTHONDONTWRITEBYTECODE=1 \
   44 |     PYTHONUNBUFFERED=1
   45 | 
-  46 | EXPOSE 8001
+  46 | EXPOSE 2013
   47 | 
   48 | # Arranque canónico: migrar → sembrar → servir. El && encadenado hace que un
   49 | # fallo en Alembic o en las semillas detenga el contenedor.
-  50 | CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 8001"]
+  50 | CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 2013"]
 ```
 
 ### frontend.Dockerfile (33 líneas)
@@ -79,7 +79,7 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   10 | 
   11 | # Next.js sustituye NEXT_PUBLIC_* en tiempo de COMPILACIÓN: por eso la URL de
   12 | # la API se pasa como ARG (build-arg de Compose) y se exporta antes del build.
-  13 | ARG API_URL=http://localhost:8001/api/v1
+  13 | ARG API_URL=http://localhost:2013/api/v1
   14 | ENV NEXT_PUBLIC_API_URL=$API_URL
   15 | 
   16 | # 1) Manifiestos primero: npm ci instala EXACTAMENTE lo que fija el lockfile.
@@ -96,10 +96,10 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   27 | # 3) Compilación de producción DENTRO de la imagen → /app/.next
   28 | RUN npm run build
   29 | 
-  30 | EXPOSE 3001
+  30 | EXPOSE 2014
   31 | 
-  32 | # `npm run start -- -p 3001` reenvía el puerto a `next start`.
-  33 | CMD ["npm", "run", "start", "--", "-p", "3001"]
+  32 | # `npm run start -- -p 2014` reenvía el puerto a `next start`.
+  33 | CMD ["npm", "run", "start", "--", "-p", "2014"]
 ```
 
 ### docker-compose.yml (65 líneas)
@@ -122,7 +122,7 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   15 |       POSTGRES_PASSWORD: cuep_demo_password
   16 |       POSTGRES_DB: cuep
   17 |     ports:
-  18 |       - "${DB_PORT:-5433}:5432"
+  18 |       - "${DB_PORT:-5434}:5432"
   19 |     volumes:
   20 |       - cuep_db_data:/var/lib/postgresql/data
   21 |     healthcheck:
@@ -143,14 +143,14 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   36 |       ENVIRONMENT: development
   37 |       # `environment` gana a `env_file`: apunta al servicio db, no a localhost.
   38 |       DATABASE_URL: postgresql+asyncpg://cuep:cuep_demo_password@db:5432/cuep
-  39 |       PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-3001}
-  40 |       CORS_ORIGINS: '["http://localhost:${FRONT_PORT:-3001}"]'
-  41 |       CUEP_API_URL: http://localhost:${BACK_PORT:-8001}
+  39 |       PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-2014}
+  40 |       CORS_ORIGINS: '["http://localhost:${FRONT_PORT:-2014}"]'
+  41 |       CUEP_API_URL: http://localhost:${BACK_PORT:-2013}
   42 |       EMAIL_DEV_MODE: "true"
   43 |       JWT_SECRET: demo-jwt-secret-cambiar-en-produccion-1234567890
   44 |       WORKER_API_KEY: demo-worker-key-cambiar-en-produccion
   45 |     ports:
-  46 |       - "${BACK_PORT:-8001}:8001"
+  46 |       - "${BACK_PORT:-2013}:2013"
   47 |     depends_on:
   48 |       db:
   49 |         condition: service_healthy
@@ -161,9 +161,9 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   54 |       context: /media/darkseid/DATA/Repos/cuep/frontend
   55 |       dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/frontend.Dockerfile
   56 |       args:
-  57 |         API_URL: http://localhost:${BACK_PORT:-8001}/api/v1
+  57 |         API_URL: http://localhost:${BACK_PORT:-2013}/api/v1
   58 |     ports:
-  59 |       - "${FRONT_PORT:-3001}:3001"
+  59 |       - "${FRONT_PORT:-2014}:2014"
   60 |     depends_on:
   61 |       - backend
   62 |     restart: unless-stopped
@@ -172,7 +172,7 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   65 |   cuep_db_data:
 ```
 
-### scripts/importar-dev.sh (162 líneas)
+### scripts/importar-dev.sh (175 líneas)
 
 ```bash
    1 | #!/usr/bin/env bash
@@ -204,139 +204,152 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   27 | log() { printf '[importar-dev] %s\n' "$*"; }
   28 | die() { printf '[importar-dev] ERROR: %s\n' "$*" >&2; exit 1; }
   29 | 
-  30 | compose_base() {
-  31 |     docker compose -f "$BASE_COMPOSE" "$@"
-  32 | }
-  33 | 
-  34 | compose_import() {
-  35 |     [[ -f "$OVERRIDE" ]] || die "No existe $OVERRIDE; ejecuta primero 'env'."
-  36 |     docker compose -f "$BASE_COMPOSE" -f "$OVERRIDE" "$@"
-  37 | }
+  30 | # En algunos equipos el daemon solo es accesible con sudo. Se detecta una vez
+  31 | # y se reutiliza en todas las llamadas a Compose. sudo -E conserva variables
+  32 | # como FRONT_PORT o CUEP_IMPORT_DATABASE_URL.
+  33 | DOCKER_SUDO=()
+  34 | if ! docker info >/dev/null 2>&1; then
+  35 |     DOCKER_SUDO=(sudo -E env "CUEP_IMPORT_DATABASE_URL=${CUEP_IMPORT_DATABASE_URL:-}")
+  36 |     log "El daemon no es accesible sin sudo; se usara 'sudo -E env' para Docker."
+  37 | fi
   38 | 
-  39 | do_dump() {
-  40 |     mkdir -p "$(dirname "$DUMP")"
-  41 |     log "Descargando dump SQL de '$REMOTE_DB' desde $SSH_TARGET ..."
-  42 |     # Formato SQL plano: el servidor remoto es PostgreSQL 17 y el contenedor
-  43 |     # local usa PostgreSQL 16, por lo que un dump -Fc no seria portable.
-  44 |     ssh -o BatchMode=yes "$SSH_TARGET" \
-  45 |         "sudo -u postgres pg_dump -Fp --clean --if-exists -d '$REMOTE_DB'" > "$DUMP.tmp"
-  46 |     mv "$DUMP.tmp" "$DUMP"
-  47 |     log "Dump guardado en $DUMP ($(du -h "$DUMP" | cut -f1))"
-  48 | }
-  49 | 
-  50 | do_env() {
-  51 |     log "Descargando $REMOTE_REPO/backend/.env desde $SSH_TARGET ..."
-  52 |     ssh -o BatchMode=yes "$SSH_TARGET" \
-  53 |         "cat '$REMOTE_REPO/backend/.env'" > "$DEV_ENV.tmp"
-  54 |     chmod 600 "$DEV_ENV.tmp"
-  55 | 
-  56 |     python3 - "$DEV_ENV.tmp" "$DEV_ENV" <<'PY'
-  57 | import re
-  58 | import sys
-  59 | 
-  60 | entrada, salida = sys.argv[1], sys.argv[2]
-  61 | lineas = open(entrada, encoding="utf-8").read().splitlines()
-  62 | 
-  63 | def poner(clave, valor):
-  64 |     patron = re.compile(r"^" + re.escape(clave) + r"=")
-  65 |     for i, linea in enumerate(lineas):
-  66 |         if patron.match(linea):
-  67 |             lineas[i] = f"{clave}={valor}"
-  68 |             return
-  69 |     lineas.append(f"{clave}={valor}")
-  70 | 
-  71 | for i, linea in enumerate(lineas):
-  72 |     if linea.startswith("DATABASE_URL="):
-  73 |         # Solo se cambia el host: se conserva el usuario y la contrasena reales.
-  74 |         lineas[i] = re.sub(r"@[^/@]+:5432/", "@db:5432/", linea)
-  75 | 
-  76 | poner("CUEP_API_URL", "http://localhost:8001")
-  77 | poner("PUBLIC_APP_URL", "http://localhost:3001")
-  78 | 
-  79 | with open(salida, "w", encoding="utf-8") as f:
-  80 |     f.write("\n".join(lineas) + "\n")
-  81 | PY
-  82 | 
-  83 |     rm -f "$DEV_ENV.tmp"
-  84 |     chmod 600 "$DEV_ENV"
-  85 |     log "Entorno importado en $DEV_ENV (chmod 600; no se muestra su contenido)"
-  86 | 
-  87 |     cat > "$OVERRIDE" <<'YAML'
-  88 | # Generado por scripts/importar-dev.sh. NO versionar.
-  89 | services:
-  90 |   backend:
-  91 |     env_file:
-  92 |       - ./.env.dev-import
-  93 |     environment:
-  94 |       # La contrasena real viaja dentro de .env.dev-import; Compose la lee
-  95 |       # desde la variable exportada por el script, nunca desde este archivo.
-  96 |       DATABASE_URL: ${CUEP_IMPORT_DATABASE_URL}
-  97 |   frontend:
-  98 |     build:
-  99 |       args:
- 100 |         API_URL: http://localhost:8001/api/v1
- 101 | YAML
- 102 |     log "Override generado en $OVERRIDE"
- 103 | }
- 104 | 
- 105 | exportar_url() {
- 106 |     [[ -f "$DEV_ENV" ]] || die "Falta $DEV_ENV; ejecuta primero 'env'."
- 107 |     CUEP_IMPORT_DATABASE_URL="$(grep -m1 '^DATABASE_URL=' "$DEV_ENV" | cut -d= -f2-)"
- 108 |     export CUEP_IMPORT_DATABASE_URL
- 109 | }
- 110 | 
- 111 | do_restore() {
- 112 |     [[ -s "$DUMP" ]] || die "Falta el dump; ejecuta primero 'dump'."
- 113 |     log "Levantando solo el servicio db ..."
- 114 |     compose_base up -d db
- 115 | 
- 116 |     log "Esperando a pg_isready ..."
- 117 |     for _ in $(seq 1 30); do
- 118 |         if compose_base exec -T db pg_isready -U cuep -d cuep >/dev/null 2>&1; then
- 119 |             break
- 120 |         fi
- 121 |         sleep 1
- 122 |     done
+  39 | compose_base() {
+  40 |     "${DOCKER_SUDO[@]}" docker compose -f "$BASE_COMPOSE" "$@"
+  41 | }
+  42 | 
+  43 | compose_import() {
+  44 |     [[ -f "$OVERRIDE" ]] || die "No existe $OVERRIDE; ejecuta primero 'env'."
+  45 |     "${DOCKER_SUDO[@]}" docker compose -f "$BASE_COMPOSE" -f "$OVERRIDE" "$@"
+  46 | }
+  47 | 
+  48 | do_dump() {
+  49 |     mkdir -p "$(dirname "$DUMP")"
+  50 |     log "Descargando dump SQL de '$REMOTE_DB' desde $SSH_TARGET ..."
+  51 |     # Formato SQL plano: el servidor remoto es PostgreSQL 17 y el contenedor
+  52 |     # local usa PostgreSQL 16, por lo que un dump -Fc no seria portable.
+  53 |     ssh -o BatchMode=yes "$SSH_TARGET" \
+  54 |         "sudo -u postgres pg_dump -Fp --clean --if-exists -d '$REMOTE_DB'" > "$DUMP.tmp"
+  55 |     mv "$DUMP.tmp" "$DUMP"
+  56 |     log "Dump guardado en $DUMP ($(du -h "$DUMP" | cut -f1))"
+  57 | }
+  58 | 
+  59 | do_env() {
+  60 |     log "Descargando $REMOTE_REPO/backend/.env desde $SSH_TARGET ..."
+  61 |     ssh -o BatchMode=yes "$SSH_TARGET" \
+  62 |         "cat '$REMOTE_REPO/backend/.env'" > "$DEV_ENV.tmp"
+  63 |     chmod 600 "$DEV_ENV.tmp"
+  64 | 
+  65 |     python3 - "$DEV_ENV.tmp" "$DEV_ENV" "${BACK_PORT:-2013}" "${FRONT_PORT:-2014}" <<'PY'
+  66 | import re
+  67 | import sys
+  68 | 
+  69 | entrada, salida = sys.argv[1], sys.argv[2]
+  70 | back_port, front_port = sys.argv[3], sys.argv[4]
+  71 | lineas = open(entrada, encoding="utf-8").read().splitlines()
+  72 | 
+  73 | def poner(clave, valor):
+  74 |     patron = re.compile(r"^" + re.escape(clave) + r"=")
+  75 |     for i, linea in enumerate(lineas):
+  76 |         if patron.match(linea):
+  77 |             lineas[i] = f"{clave}={valor}"
+  78 |             return
+  79 |     lineas.append(f"{clave}={valor}")
+  80 | 
+  81 | for i, linea in enumerate(lineas):
+  82 |     if linea.startswith("DATABASE_URL="):
+  83 |         # Solo se cambia el host: se conserva el usuario y la contrasena reales.
+  84 |         lineas[i] = re.sub(r"@[^/@]+:5432/", "@db:5432/", linea)
+  85 | 
+  86 | poner("CUEP_API_URL", f"http://localhost:{back_port}")
+  87 | poner("PUBLIC_APP_URL", f"http://localhost:{front_port}")
+  88 | 
+  89 | with open(salida, "w", encoding="utf-8") as f:
+  90 |     f.write("\n".join(lineas) + "\n")
+  91 | PY
+  92 | 
+  93 |     rm -f "$DEV_ENV.tmp"
+  94 |     chmod 600 "$DEV_ENV"
+  95 |     log "Entorno importado en $DEV_ENV (chmod 600; no se muestra su contenido)"
+  96 | 
+  97 |     cat > "$OVERRIDE" <<YAML
+  98 | # Generado por scripts/importar-dev.sh. NO versionar.
+  99 | services:
+ 100 |   backend:
+ 101 |     env_file:
+ 102 |       - ./.env.dev-import
+ 103 |     environment:
+ 104 |       # La contrasena real viaja dentro de .env.dev-import; Compose la lee
+ 105 |       # desde la variable exportada por el script, nunca desde este archivo.
+ 106 |       DATABASE_URL: \${CUEP_IMPORT_DATABASE_URL}
+ 107 |   frontend:
+ 108 |     build:
+ 109 |       args:
+ 110 |         API_URL: http://localhost:${BACK_PORT:-2013}/api/v1
+ 111 | YAML
+ 112 |     log "Override generado en $OVERRIDE"
+ 113 | }
+ 114 | 
+ 115 | exportar_url() {
+ 116 |     [[ -f "$DEV_ENV" ]] || die "Falta $DEV_ENV; ejecuta primero 'env'."
+ 117 |     CUEP_IMPORT_DATABASE_URL="$(grep -m1 '^DATABASE_URL=' "$DEV_ENV" | cut -d= -f2-)"
+ 118 |     export CUEP_IMPORT_DATABASE_URL
+ 119 |     if [[ ${#DOCKER_SUDO[@]} -gt 0 ]]; then
+ 120 |         DOCKER_SUDO=(sudo -E env "CUEP_IMPORT_DATABASE_URL=$CUEP_IMPORT_DATABASE_URL")
+ 121 |     fi
+ 122 | }
  123 | 
- 124 |     log "Restaurando SQL con --clean (esto REEMPLAZA la base local) ..."
- 125 |     compose_base exec -T db psql -U cuep -d cuep < "$DUMP"
- 126 | 
- 127 |     local tablas
- 128 |     tablas="$(compose_base exec -T db psql -U cuep -d cuep -Atc \
- 129 |         "select count(*) from information_schema.tables where table_schema='public'")"
- 130 |     log "Tablas publicas tras la restauracion: $tablas"
- 131 | }
- 132 | 
- 133 | do_up() {
- 134 |     exportar_url
- 135 |     log "ADVERTENCIA: SMTP y TextBee reales activos; puede enviar correos y SMS reales."
- 136 |     log "Levantando el stack con el entorno importado ..."
- 137 |     compose_import up --build -d
- 138 |     log "Backend: http://localhost:8001/docs | Frontend: http://localhost:3001"
- 139 | }
- 140 | 
- 141 | do_status() {
- 142 |     exportar_url
- 143 |     log "Servicios del stack importado:"
- 144 |     compose_import ps || true
- 145 | }
- 146 | 
- 147 | do_all() {
- 148 |     do_dump
- 149 |     do_env
- 150 |     do_restore
- 151 |     do_up
+ 124 | do_restore() {
+ 125 |     [[ -s "$DUMP" ]] || die "Falta el dump; ejecuta primero 'dump'."
+ 126 |     log "Levantando solo el servicio db ..."
+ 127 |     compose_base up -d db
+ 128 | 
+ 129 |     log "Esperando a pg_isready ..."
+ 130 |     for _ in $(seq 1 30); do
+ 131 |         if compose_base exec -T db pg_isready -U cuep -d cuep >/dev/null 2>&1; then
+ 132 |             break
+ 133 |         fi
+ 134 |         sleep 1
+ 135 |     done
+ 136 | 
+ 137 |     log "Restaurando SQL con --clean (esto REEMPLAZA la base local) ..."
+ 138 |     compose_base exec -T db psql -U cuep -d cuep < "$DUMP"
+ 139 | 
+ 140 |     local tablas
+ 141 |     tablas="$(compose_base exec -T db psql -U cuep -d cuep -Atc \
+ 142 |         "select count(*) from information_schema.tables where table_schema='public'")"
+ 143 |     log "Tablas publicas tras la restauracion: $tablas"
+ 144 | }
+ 145 | 
+ 146 | do_up() {
+ 147 |     exportar_url
+ 148 |     log "ADVERTENCIA: SMTP y TextBee reales activos; puede enviar correos y SMS reales."
+ 149 |     log "Levantando el stack con el entorno importado ..."
+ 150 |     compose_import up --build -d
+ 151 |     log "Backend: http://localhost:${BACK_PORT:-2013}/docs | Frontend: http://localhost:${FRONT_PORT:-2014}"
  152 | }
  153 | 
- 154 | case "${1:-all}" in
- 155 |     dump)    do_dump ;;
- 156 |     env)     do_env ;;
- 157 |     restore) exportar_url; do_restore ;;
- 158 |     up)      do_up ;;
- 159 |     status)  do_status ;;
- 160 |     all)     do_all ;;
- 161 |     *)       die "Uso: $0 [dump|env|restore|up|status|all]" ;;
- 162 | esac
+ 154 | do_status() {
+ 155 |     exportar_url
+ 156 |     log "Servicios del stack importado:"
+ 157 |     compose_import ps || true
+ 158 | }
+ 159 | 
+ 160 | do_all() {
+ 161 |     do_dump
+ 162 |     do_env
+ 163 |     do_restore
+ 164 |     do_up
+ 165 | }
+ 166 | 
+ 167 | case "${1:-all}" in
+ 168 |     dump)    do_dump ;;
+ 169 |     env)     do_env ;;
+ 170 |     restore) exportar_url; do_restore ;;
+ 171 |     up)      do_up ;;
+ 172 |     status)  do_status ;;
+ 173 |     all)     do_all ;;
+ 174 |     *)       die "Uso: $0 [dump|env|restore|up|status|all]" ;;
+ 175 | esac
 ```
 
 ## 2. Instrucciones y claves explicadas
@@ -355,13 +368,13 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
 
 **`ENV PYTHONDONTWRITEBYTECODE=1 \` / `    PYTHONUNBUFFERED=1`** (backend.Dockerfile) — Desactiva la escritura de archivos `.pyc` y desbufferea stdout/stderr. Así los logs de Uvicorn, Alembic y las semillas aparecen directamente en `docker compose logs` sin quedar retenidos.
 
-**`EXPOSE 8001`** (backend.Dockerfile) — Documenta que el proceso escucha en el puerto 8001 dentro de la red de contenedores. No publica nada por sí solo: el mapeo real lo hace `ports` en Compose.
+**`EXPOSE 2013`** (backend.Dockerfile) — Documenta que el proceso escucha en el puerto 2013 dentro de la red de contenedores. No publica nada por sí solo: el mapeo real lo hace `ports` en Compose.
 
-**`CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 8001"]`** (backend.Dockerfile) — Proceso principal del contenedor. Encadena en orden las migraciones, la carga idempotente de semillas y el servidor ASGI. El `&&` garantiza que si falla la migración o la semilla, el contenedor se detenga en vez de servir una base incompleta. Todas las herramientas invocadas ya están en la imagen.
+**`CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 2013"]`** (backend.Dockerfile) — Proceso principal del contenedor. Encadena en orden las migraciones, la carga idempotente de semillas y el servidor ASGI. El `&&` garantiza que si falla la migración o la semilla, el contenedor se detenga en vez de servir una base incompleta. Todas las herramientas invocadas ya están en la imagen.
 
 **`FROM node:20-alpine`** (frontend.Dockerfile) — imagen base con Node.js 20, npm y la distribución Alpine. Aporta el entorno de ejecución JavaScript y las herramientas de compilación de Next.js.
 
-**`ARG API_URL=http://localhost:8001/api/v1`** (frontend.Dockerfile) — Declara un argumento de construcción con valor por defecto. Compose lo envía desde `build.args`. Se usa porque las variables `NEXT_PUBLIC_*` se sustituyen al compilar, no al arrancar: hay que conocer la URL de la API antes de `next build`.
+**`ARG API_URL=http://localhost:2013/api/v1`** (frontend.Dockerfile) — Declara un argumento de construcción con valor por defecto. Compose lo envía desde `build.args`. Se usa porque las variables `NEXT_PUBLIC_*` se sustituyen al compilar, no al arrancar: hay que conocer la URL de la API antes de `next build`.
 
 **`ENV NEXT_PUBLIC_API_URL=$API_URL`** (frontend.Dockerfile) — Exporta el build-arg como variable pública de Next.js durante el build. El valor queda incrustado en el bundle JavaScript de producción; por eso cambiar la URL exige reconstruir la imagen con otro `--build-arg`/`args`.
 
@@ -373,9 +386,9 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
 
 **`RUN npm run build`** (frontend.Dockerfile) — Ejecuta `next build` dentro de la imagen y genera el bundle optimizado en `/app/.next`. La imagen contiene la aplicación ya compilada: arrancar no requiere Node modules del host ni repetir la compilación.
 
-**`EXPOSE 3001`** (frontend.Dockerfile) — Documenta el puerto interno del servidor `next start`. El puerto visible en el host se decide en Compose.
+**`EXPOSE 2014`** (frontend.Dockerfile) — Documenta el puerto interno del servidor `next start`. El puerto visible en el host se decide en Compose.
 
-**`CMD ["npm", "run", "start", "--", "-p", "3001"]`** (frontend.Dockerfile) — Inicia el servidor de producción en 3001. El `--` reenvía `-p 3001` al script `next start` a través de `npm run`.
+**`CMD ["npm", "run", "start", "--", "-p", "2014"]`** (frontend.Dockerfile) — Inicia el servidor de producción en 2014. El `--` reenvía `-p 2014` al script `next start` a través de `npm run`.
 
 ### 2.2 Claves de docker-compose.yml
 
@@ -393,13 +406,13 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
 
 **`dockerfile:`** — Ruta al Dockerfile. Se da como **ruta absoluta** a `operative-systems-ii/programs/program-10/backend.Dockerfile` y `frontend.Dockerfile` porque los Dockerfiles viven en este repo y no dentro de los contextos CUEP. `docker compose config` resuelve y valida estas rutas sin necesidad de daemon.
 
-**`args:`** — Variables de construcción. `API_URL: http://localhost:${BACK_PORT:-8001}/api/v1` se envía al `ARG API_URL` del frontend; Compose interpola antes el valor de `BACK_PORT`, de modo que cambiar el puerto publicado también cambia la URL incrustada en el bundle.
+**`args:`** — Variables de construcción. `API_URL: http://localhost:${BACK_PORT:-2013}/api/v1` se envía al `ARG API_URL` del frontend; Compose interpola antes el valor de `BACK_PORT`, de modo que cambiar el puerto publicado también cambia la URL incrustada en el bundle.
 
 **`env_file:`** (backend) — Carga las variables del archivo `/media/darkseid/DATA/Repos/cuep/backend/.env.example` (valores de ejemplo: JWT, SMTP, R2, URLs, worker). Es un archivo de plantilla sin secretos reales. Aporta la configuración por defecto sin escribir secretos en el Dockerfile ni en el historial de la imagen.
 
 **`environment:`** (backend) — Variables explícitas del contenedor. Tienen prioridad sobre `env_file`, por lo que `DATABASE_URL` apunta a `db:5432` y no al `localhost:5432` de la plantilla. Además ajusta `PUBLIC_APP_URL` y `CORS_ORIGINS` al puerto front configurado, `CUEP_API_URL` al puerto back, activa `EMAIL_DEV_MODE` y sustituye `JWT_SECRET`/`WORKER_API_KEY` por valores de demostración.
 
-**`ports:`** — Mapeos host↔contenedor: `${DB_PORT:-5433}:5432`, `${BACK_PORT:-8001}:8001` y `${FRONT_PORT:-3001}:3001`. La sintaxis `${VAR:-valor}` usa el valor de la variable de entorno si existe y el default si no. Permite evitar conflictos con puertos ya ocupados sin editar el archivo.
+**`ports:`** — Mapeos host↔contenedor: `${DB_PORT:-5434}:5432`, `${BACK_PORT:-2013}:2013` y `${FRONT_PORT:-2014}:2014`. La sintaxis `${VAR:-valor}` usa el valor de la variable de entorno si existe y el default si no. Permite evitar conflictos con puertos ya ocupados sin editar el archivo.
 
 **`depends_on:`** — Orden de arranque. En `backend` usa la forma larga `db: condition: service_healthy`, así que la API no inicia hasta que PostgreSQL pasa el healthcheck y se puede migrar semilla sin errores de conexión. En `frontend` usa la forma corta (`- backend`), que espera a que el contenedor backend esté iniciado antes de levantar la web.
 

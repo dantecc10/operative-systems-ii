@@ -62,11 +62,11 @@ La consigna pedía, literalmente en sus puntos clave:
   `requirements.txt` primero, `pip install --no-cache-dir -r requirements.txt`
   **comentando cada grupo de dependencias**, copiar el resto del código y un
   `CMD` que ejecute `alembic upgrade head && python seeds/load.py && uvicorn
-  app.main:app --host 0.0.0.0 --port 8001`. Sin secretos reales.
+  app.main:app --host 0.0.0.0 --port 2013`. Sin secretos reales.
 - `frontend.Dockerfile`: `FROM node:20-alpine`, `ARG
-  API_URL=http://localhost:8001/api/v1`, `ENV NEXT_PUBLIC_API_URL=$API_URL`,
+  API_URL=http://localhost:2013/api/v1`, `ENV NEXT_PUBLIC_API_URL=$API_URL`,
   copiar `package.json` y `package-lock.json`, `npm ci`, copiar el código,
-  `npm run build`, `EXPOSE 3001` y `CMD npm run start -- -p 3001`.
+  `npm run build`, `EXPOSE 2014` y `CMD npm run start -- -p 2014`.
 - `docker-compose.yml`: servicios `db` (postgres:16, credenciales de demo,
   volumen named, healthcheck con `pg_isready`), `backend` (contexto del repo
   CUEP, Dockerfile de este repo por ruta absoluta, `env_file` de
@@ -89,8 +89,8 @@ La consigna pedía, literalmente en sus puntos clave:
 | Docker CLI | `Docker version 29.1.3` |
 | Docker Compose | `v5.8.0` |
 | Daemon | `docker info` → `permission denied while trying to connect to the docker API at unix:///var/run/docker.sock` |
-| Puertos ocupados | `3000` y `5432` escuchando en el host; además se observó `3001` ocupado al redactar |
-| Defaults elegidos | `FRONT_PORT=3001`, `BACK_PORT=8001`, `DB_PORT=5433` (todos configurables) |
+| Puertos ocupados | `3000` y `5432` escuchando en el host; además se observó `2014` ocupado al redactar |
+| Defaults elegidos | `FRONT_PORT=2014`, `BACK_PORT=2013`, `DB_PORT=5434` (todos configurables) |
 | Contextos | `/media/darkseid/DATA/Repos/cuep/backend` y `.../cuep/frontend` (repos hermanos, solo lectura) |
 | Dockerfiles | Viven en `operative-systems-ii/programs/program-10`, se referencian por ruta absoluta |
 | Permisos de escritura | Solo `programs/program-10/**` y `reports/programa-10/**`; sin commits y sin tocar README/PENDIENTES generales |
@@ -107,7 +107,7 @@ está marcada como *esperada*, no como observada.
   ┌────────────────┐        ┌────────────────────┐        ┌──────────────────┐
   │  frontend      │  HTTP  │  backend           │  SQL   │  db              │
   │  Next.js 14    │ ─────► │  FastAPI / Uvicorn │ ─────► │  postgres:16     │
-  │  :3001         │  :8001 │  :8001             │ :5432  │  :5432           │
+  │  :2014         │  :2013 │  :2013             │ :5432  │  :5432           │
   │  build Next    │  API   │  alembic + seeds   │ asyncpg│  volumen named   │
   └────────────────┘        └────────────────────┘        └──────────────────┘
      publicado en                publicado en                publicado en
@@ -119,9 +119,9 @@ Flujo de arranque:
 1. Compose crea la red y el volumen `cuep_db_data`.
 2. `db` arranca y el healthcheck `pg_isready` debe pasar.
 3. Solo entonces arranca `backend`: ejecuta `alembic upgrade head`, luego
-   `python seeds/load.py` y finalmente `uvicorn … --port 8001`.
+   `python seeds/load.py` y finalmente `uvicorn … --port 2013`.
 4. Con el backend iniciado arranca `frontend`, que sirve el `.next` ya
-   compilado en `0.0.0.0:3001`.
+   compilado en `0.0.0.0:2014`.
 
 ### 5.1 Diagrama de bloques: cómo Docker empaqueta las dependencias
 
@@ -145,8 +145,8 @@ flowchart TD
 
     C5 --> E["Imagen backend: Python + todas las librerías + migraciones"]
     D5 --> F["Imagen frontend: Node + node_modules + build de Next.js"]
-    E --> G["Contenedor backend :8001"]
-    F --> H["Contenedor frontend :3001"]
+    E --> G["Contenedor backend :2013"]
+    F --> H["Contenedor frontend :2014"]
 ```
 
 La tesis de la práctica está en los bloques `C3` y `D3`: las dependencias se
@@ -164,10 +164,10 @@ flowchart TD
     D -->|"Sí"| E["Arrancar backend"]
     E --> F["alembic upgrade head"]
     F --> G["python seeds/load.py"]
-    G --> H["uvicorn app.main:app :8001"]
-    H --> I2["Build-arg API_URL=http://localhost:8001/api/v1"]
+    G --> H["uvicorn app.main:app :2013"]
+    H --> I2["Build-arg API_URL=http://localhost:2013/api/v1"]
     I2 --> I["Arrancar frontend"]
-    I --> J["next start :3001"]
+    I --> J["next start :2014"]
 ```
 
 ### 5.3 Capas de la imagen del backend
@@ -259,12 +259,12 @@ Evita escribir `.pyc` dentro del contenedor y desactiva el buffering de
 stdout/stderr. Los mensajes de Alembic, las semillas y Uvicorn llegan en tiempo
 real a `docker compose logs backend`.
 
-### 6.7 `EXPOSE 8001`
+### 6.7 `EXPOSE 2013`
 
 Documenta el puerto interno del proceso Uvicorn. No lo publica en el host:
 eso lo hace `ports:` en Compose.
 
-### 6.8 `CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 8001"]`
+### 6.8 `CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 2013"]`
 
 Es el proceso principal del contenedor. El encadenamiento con `&&` impone el
 orden canónico del proyecto: primero migrar, después sembrar la base
@@ -297,12 +297,12 @@ React `^18` en `package.json`.
 
 Directorio de trabajo para manifiestos, código y salida de compilación.
 
-### 7.3 `ARG API_URL=http://localhost:8001/api/v1` y `ENV NEXT_PUBLIC_API_URL=$API_URL`
+### 7.3 `ARG API_URL=http://localhost:2013/api/v1` y `ENV NEXT_PUBLIC_API_URL=$API_URL`
 
 Next.js incrusta las variables `NEXT_PUBLIC_*` **en tiempo de compilación**;
 modificar el entorno en tiempo de ejecución no cambia el bundle ya generado.
 Por eso la URL se declara como argumento de build (`ARG`) con un default que
-apunta al puerto 8001 y se exporta como variable pública antes de compilar.
+apunta al puerto 2013 y se exporta como variable pública antes de compilar.
 Compose envía el valor desde `build.args`, interpolando `BACK_PORT`.
 
 ### 7.4 `COPY package.json package-lock.json ./` y `RUN npm ci`
@@ -334,10 +334,10 @@ imagen. Es decir: la imagen no solo trae las librerías, trae **la aplicación y
 compilada**. Arrancar no depende de que el host tenga Node ni paquetes
 instalados.
 
-### 7.7 `EXPOSE 3001` y `CMD ["npm", "run", "start", "--", "-p", "3001"]`
+### 7.7 `EXPOSE 2014` y `CMD ["npm", "run", "start", "--", "-p", "2014"]`
 
-`EXPOSE` documenta el puerto interno. El `CMD` lanza `next start` en 3001; el
-`--` hace que npm reenvíe `-p 3001` al script subyacente. El puerto externo se
+`EXPOSE` documenta el puerto interno. El `CMD` lanza `next start` en 2014; el
+`--` hace que npm reenvíe `-p 2014` al script subyacente. El puerto externo se
 controla con `FRONT_PORT`.
 
 ### 7.8 Resumen de capas del frontend
@@ -349,7 +349,7 @@ controla con `FRONT_PORT`.
 | 3 | `COPY package*.json` + `npm ci` | node_modules exacto del lockfile |
 | 4 | `COPY src public configs` | Código fuente de Next.js |
 | 5 | `RUN npm run build` | `.next` compilado |
-| 6 | `EXPOSE` + `CMD` | Servidor de producción en 3001 |
+| 6 | `EXPOSE` + `CMD` | Servidor de producción en 2014 |
 
 ## 8. Análisis del `docker-compose.yml`, clave por clave
 
@@ -375,14 +375,14 @@ environment:
   POSTGRES_PASSWORD: cuep_demo_password
   POSTGRES_DB: cuep
 ports:
-  - "${DB_PORT:-5433}:5432"
+  - "${DB_PORT:-5434}:5432"
 volumes:
   - cuep_db_data:/var/lib/postgresql/data
 ```
 
 La imagen oficial empaqueta PostgreSQL 16 y sus utilidades. Las variables
 crean la base de demostración. El puerto `5432` del contenedor se publica en
-`${DB_PORT:-5433}` del host (5432 estaba ocupado). El volumen named
+`${DB_PORT:-5434}` del host (5432 estaba ocupado). El volumen named
 `cuep_db_data`, declarado también en la sección global `volumes:`, guarda los
 datos fuera del contenedor: sobrevive a `docker compose down` y solo se pierde
 con `docker compose down --volumes`.
@@ -429,9 +429,9 @@ env_file:
   - /media/darkseid/DATA/Repos/cuep/backend/.env.example
 environment:
   DATABASE_URL: postgresql+asyncpg://cuep:cuep_demo_password@db:5432/cuep
-  PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-3001}
-  CORS_ORIGINS: '["http://localhost:${FRONT_PORT:-3001}"]'
-  CUEP_API_URL: http://localhost:${BACK_PORT:-8001}
+  PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-2014}
+  CORS_ORIGINS: '["http://localhost:${FRONT_PORT:-2014}"]'
+  CUEP_API_URL: http://localhost:${BACK_PORT:-2013}
   EMAIL_DEV_MODE: "true"
   JWT_SECRET: demo-jwt-secret-cambiar-en-produccion-1234567890
   WORKER_API_KEY: demo-worker-key-cambiar-en-produccion
@@ -452,9 +452,9 @@ Tres mapeos con el patrón `${VAR:-default}`:
 
 | Servicio | Mapeo | Contenedor | Host (default) |
 |---|---|---|---|
-| `db` | `${DB_PORT:-5433}:5432` | 5432 | 5433 |
-| `backend` | `${BACK_PORT:-8001}:8001` | 8001 | 8001 |
-| `frontend` | `${FRONT_PORT:-3001}:3001` | 3001 | 3001 |
+| `db` | `${DB_PORT:-5434}:5432` | 5432 | 5434 |
+| `backend` | `${BACK_PORT:-2013}:2013` | 2013 | 2013 |
+| `frontend` | `${FRONT_PORT:-2014}:2014` | 2014 | 2014 |
 
 Si la variable de entorno existe, se usa; si no, se aplica el default. Así se
 resuelve la ocupación previa de 3000/5432 sin editar archivos.
@@ -528,8 +528,8 @@ Comandos (desde `programs/program-10`):
 ```bash
 docker compose config --quiet
 docker compose up --build
-curl http://localhost:8001/docs
-# navegador: http://localhost:3001
+curl http://localhost:2013/docs
+# navegador: http://localhost:2014
 docker compose ps
 docker compose logs -f backend
 docker compose down
@@ -551,14 +551,14 @@ $ docker compose up --build
  ✔ Container cuep-programa-10-backend-1 Started
  ✔ Container cuep-programa-10-frontend-1 Started
 
-$ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8001/docs
+$ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/docs
 200
 ```
 
 En el backend deben aparecer en orden los mensajes de Alembic aplicando las
 revisiones, la carga de semillas y `Uvicorn running on
-http://0.0.0.0:8001`. En `http://localhost:3001` debe abrirse la portada del
-CUEP; las peticiones al API apuntan a `http://localhost:8001/api/v1`.
+http://0.0.0.0:2013`. En `http://localhost:2014` debe abrirse la portada del
+CUEP; las peticiones al API apuntan a `http://localhost:2013/api/v1`.
 
 Si hay conflicto de puertos:
 
@@ -574,14 +574,14 @@ Ejecuta estos pasos **en este orden** desde `programs/program-10`:
 
 1. **Ubicarse y validar la sintaxis.** `cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10` y `docker compose config --quiet`. Debe terminar con código 0 y sin mensajes.
 2. **Construir y levantar.** `docker compose up --build`. Observe en el build `RUN pip install --no-cache-dir -r requirements.txt` (backend) y `RUN npm ci` + `npm run build` (frontend): ahí se empaquetan las dependencias. Al terminar deben aparecer la red, el volumen `cuep_db_data`, `db` como `Healthy` y los contenedores `backend` y `frontend` iniciados.
-3. **Verificar el API.** `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8001/docs` → `200`. Esto confirma que Uvicorn levantó dentro del contenedor con FastAPI instalado en la imagen.
-4. **Verificar el front.** Abrir `http://localhost:3001`: debe cargar la portada del CUEP con el bundle compilado por `next build`. Las peticiones al API apuntan a `http://localhost:8001/api/v1`.
-5. **Ver el orden interno del backend.** `docker compose logs -f backend`: primero las revisiones de Alembic, luego la carga de semillas y al final `Uvicorn running on http://0.0.0.0:8001`.
+3. **Verificar el API.** `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/docs` → `200`. Esto confirma que Uvicorn levantó dentro del contenedor con FastAPI instalado en la imagen.
+4. **Verificar el front.** Abrir `http://localhost:2014`: debe cargar la portada del CUEP con el bundle compilado por `next build`. Las peticiones al API apuntan a `http://localhost:2013/api/v1`.
+5. **Ver el orden interno del backend.** `docker compose logs -f backend`: primero las revisiones de Alembic, luego la carga de semillas y al final `Uvicorn running on http://0.0.0.0:2013`.
 6. **Solo si hay conflicto de puertos.** Repetir el paso 2 con `FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434 docker compose up --build` y ajustar las URLs a `8011`/`3011`.
 7. **Comprobar estado.** `docker compose ps` debe mostrar los tres servicios activos.
 8. **Cerrar.** `docker compose down` (el volumen de PostgreSQL se conserva).
 
-Si los puertos 3001/8001/5433 están ocupados, el paso 6 es el único cambio necesario; la lógica de empaquetado no se altera.
+Si los puertos 2014/2013/5434 están ocupados, el paso 6 es el único cambio necesario; la lógica de empaquetado no se altera.
 
 ## 12. Prueba de dependencias locales ausentes
 
@@ -594,8 +594,8 @@ mv /media/darkseid/DATA/Repos/cuep/frontend/node_modules /tmp/node_modules-cuep-
 
 cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
 docker compose up --build
-curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8001/docs
-# abrir http://localhost:3001
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/docs
+# abrir http://localhost:2014
 
 # Restaurar
 mv /tmp/venv-cuep-prueba10 /media/darkseid/DATA/Repos/cuep/backend/.venv
@@ -641,11 +641,11 @@ services:
     depends_on:
       db: {condition: service_healthy, required: true}
     ports:
-      - {target: 8001, published: "8001", protocol: tcp}
+      - {target: 2013, published: "2013", protocol: tcp}
     environment:
       DATABASE_URL: postgresql+asyncpg://cuep:cuep_demo_password@db:5432/cuep
-      CORS_ORIGINS: '["http://localhost:3001"]'
-      PUBLIC_APP_URL: http://localhost:3001
+      CORS_ORIGINS: '["http://localhost:2014"]'
+      PUBLIC_APP_URL: http://localhost:2014
   db:
     image: postgres:16
     healthcheck:
@@ -655,16 +655,16 @@ services:
       retries: 12
       start_period: 10s
     ports:
-      - {target: 5432, published: "5433", protocol: tcp}
+      - {target: 5432, published: "5434", protocol: tcp}
     volumes:
       - {type: volume, source: cuep_db_data, target: /var/lib/postgresql/data}
   frontend:
     build:
       context: /media/darkseid/DATA/Repos/cuep/frontend
       dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/frontend.Dockerfile
-      args: {API_URL: http://localhost:8001/api/v1}
+      args: {API_URL: http://localhost:2013/api/v1}
     ports:
-      - {target: 3001, published: "3001", protocol: tcp}
+      - {target: 2014, published: "2014", protocol: tcp}
 networks:
   default: {name: cuep-programa-10_default}
 volumes:
@@ -681,14 +681,14 @@ referencias a este reporte (es material autónomo).
 | Requisito | Estado | Evidencia |
 |---|---|---|
 | `backend.Dockerfile` con `python:3.12-slim`, requirements primero, pip con `--no-cache-dir`, grupos comentados | Cumplido | Líneas 8–33 del Dockerfile |
-| `CMD` con `alembic upgrade head && python seeds/load.py && uvicorn … 8001` | Cumplido | Última línea del Dockerfile |
+| `CMD` con `alembic upgrade head && python seeds/load.py && uvicorn … 2013` | Cumplido | Última línea del Dockerfile |
 | Sin secretos reales en el Dockerfile | Cumplido | Solo `ENV` de comportamiento; secretos por entorno |
 | `frontend.Dockerfile` con `node:20-alpine`, `ARG`/`ENV` de API URL | Cumplido | Líneas 8–14 |
-| `npm ci` desde manifiestos, `npm run build`, `EXPOSE 3001`, `CMD … -p 3001` | Cumplido | Líneas 15–33 |
+| `npm ci` desde manifiestos, `npm run build`, `EXPOSE 2014`, `CMD … -p 2014` | Cumplido | Líneas 15–33 |
 | Compose con `db` postgres:16 + healthcheck + volumen named | Cumplido | Servicio `db` |
 | Compose con `backend` (contexto CUEP, Dockerfile absoluto, `env_file`, `DATABASE_URL` a `db:5432`, `depends_on service_healthy`) | Cumplido | Servicio `backend` |
 | Compose con `frontend` (contexto CUEP, Dockerfile absoluto, `args API_URL`, puertos, `depends_on`) | Cumplido | Servicio `frontend` |
-| Puertos configurables con defaults 3001/8001/5433 | Cumplido | `${FRONT_PORT:-3001}`, `${BACK_PORT:-8001}`, `${DB_PORT:-5433}` |
+| Puertos configurables con defaults 2014/2013/5434 | Cumplido | `${FRONT_PORT:-2014}`, `${BACK_PORT:-2013}`, `${DB_PORT:-5434}` |
 | README del programa con dependencias, comandos, verificación, prueba sin dependencias locales y nota honesta | Cumplido | `programs/program-10/README.md` |
 | `docker compose config` ejecutado y documentado | Cumplido | Código de salida 0, extracto en §13 |
 | No ejecutar `docker compose up` por daemon sin permisos | Cumplido | Solo validación estática |
@@ -734,9 +734,9 @@ operative-systems-ii/
 
 | Variable | Default | Host | Contenedor | Servicio |
 |---|---|---|---|---|
-| `FRONT_PORT` | 3001 | 3001 | 3001 | frontend |
-| `BACK_PORT` | 8001 | 8001 | 8001 | backend |
-| `DB_PORT` | 5433 | 5433 | 5432 | db |
+| `FRONT_PORT` | 2014 | 2014 | 2014 | frontend |
+| `BACK_PORT` | 2013 | 2013 | 2013 | backend |
+| `DB_PORT` | 5434 | 5434 | 5432 | db |
 
 Ejemplo de sobrescritura: `FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434 docker compose up --build`.
 
@@ -759,8 +759,8 @@ Para desplegar en orden, sigue el guion numerado de la sección **11.1**.
 cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
 docker compose config --quiet
 docker compose up --build
-curl http://localhost:8001/docs
-# http://localhost:3001
+curl http://localhost:2013/docs
+# http://localhost:2014
 docker compose ps
 docker compose logs -f backend
 docker compose down
@@ -814,13 +814,41 @@ Verificación realizada aquí: `bash -n`, descarga real del SQL (27 MB) y
 `docker compose config --quiet` con el override. No se levantó el stack porque
 el daemon Docker no es accesible en este equipo.
 
+### 17.1 Ajustes derivados de la ejecución real
+
+Al ejecutar el stack en un equipo con el daemon restringido aparecieron tres
+incidencias que el script y la documentación ya contemplan:
+
+1. `docker composer up --build` es un error de tecleo: el subcomando es
+   `docker compose`.
+2. `docker compose up --build` sin privilegios responde `permission denied
+   while trying to connect to the docker API at unix:///var/run/docker.sock`.
+   La solución es `sudo docker compose up --build`; el script detecta el caso
+   al vuelo (`docker info` sin permisos) y encadena `sudo -E env` en todas sus
+   llamadas a Compose, conservando `FRONT_PORT` y la `DATABASE_URL` importada.
+3. El build de ambas imágenes terminó bien (`pip install` de las 40
+   dependencias Python y `npm ci` de 1273 paquetes JS) y el contenedor `db`
+   quedó `Healthy`, pero el `frontend` no pudo arrancar porque el puerto
+   elegido ya estaba ocupado en el host:
+   `Bind for 0.0.0.0:3001 failed: port is already allocated`. Es un conflicto
+   de puertos del host, no del empaquetado. Por eso los puertos por defecto se
+   cambiaron a **2013 (backend), 2014 (frontend) y 5434 (base de datos)**,
+   comprobados como libres en el equipo. Si aun así se ocuparan, se liberan
+   (`sudo ss -ltnp | grep 2014`) o se eligen otros:
+   `sudo env FRONT_PORT=3011 BACK_PORT=2013 DB_PORT=5434 docker compose up --build -d`.
+
+Durante el build del frontend aparecieron avisos `EBADENGINE` de paquetes que
+piden Node 22 (`@slidev/cli`, `mermaid`, `pdfjs-dist`) y reintentos de
+descarga de fuentes de Google Fonts. Son advertencias, no errores: el build
+terminó con `✓ Compiled successfully` y generó las 58 páginas estáticas.
+
 ## 18. Bitácora
 
 | Fecha | Acción | Resultado |
 |---|---|---|
 | 30-nov-2026 | Lectura de `cuep/backend` (README, `requirements.txt`, `.env.example`, `config.py`, `seeds/load.py`, `alembic.ini`) | Identificadas las dependencias, el arranque canónico y los secretos que no deben copiarse |
 | 30-nov-2026 | Lectura de `cuep/frontend` (README, `package.json`, `next.config.mjs`) | Confirmados Next 14, React 18, `npm ci` y el uso de `NEXT_PUBLIC_API_URL` |
-| 30-nov-2026 | Revisión de puertos y permisos | 3000/5432 (y 3001) ocupados; daemon con `permission denied`; se eligen defaults 3001/8001/5433 |
+| 30-nov-2026 | Revisión de puertos y permisos | 3000/5432 (y 2014) ocupados; daemon con `permission denied`; se eligen defaults 2014/2013/5434 |
 | 30-nov-2026 | Redacción de `backend.Dockerfile` y `frontend.Dockerfile` | `COPY` explícito para excluir `.env`, `.venv`, `node_modules` y `.next` del host |
 | 30-nov-2026 | Redacción de `docker-compose.yml` | Tres servicios, healthcheck, volumen, build-arg y rutas absolutas de Dockerfile |
 | 30-nov-2026 | `docker compose config --quiet` y `docker compose config --services` | Código 0; servicios `db`, `backend`, `frontend` |

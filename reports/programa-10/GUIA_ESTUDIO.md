@@ -56,14 +56,14 @@ Los Dockerfiles copian rutas explícitas, no `COPY . .`, para que `.env` (secret
 - `RUN`: ejecuta un comando en el build y guarda el resultado como capa (`pip install`, `npm ci`, `npm run build`).
 - `ARG`: variable solo durante el build (`API_URL`), recibida desde `build.args` de Compose.
 - `ENV`: variable de entorno persistente en la imagen (`PYTHONDONTWRITEBYTECODE`, `PYTHONUNBUFFERED`) o que exporta un `ARG` (`NEXT_PUBLIC_API_URL=$API_URL`).
-- `EXPOSE`: **documenta** el puerto interno (8001, 3001); no lo publica en el host — eso lo hace `ports:` de Compose.
-- `CMD`: proceso principal del contenedor; en backend encadena migración → semillas → Uvicorn; en frontend, `next start` en 3001.
+- `EXPOSE`: **documenta** el puerto interno (2013, 2014); no lo publica en el host — eso lo hace `ports:` de Compose.
+- `CMD`: proceso principal del contenedor; en backend encadena migración → semillas → Uvicorn; en frontend, `next start` en 2014.
 
 ### ¿Qué hace cada servicio del docker-compose?
 
-- **`db`**: `postgres:16`, credenciales demo (`cuep` / `cuep_demo_password` / `cuep`), publica `${DB_PORT:-5433}:5432`, guarda datos en `cuep_db_data` y tiene healthcheck con `pg_isready`.
-- **`backend`**: construye desde el contexto `/media/darkseid/DATA/Repos/cuep/backend` con el Dockerfile absoluto de este repo; usa `env_file` de `.env.example`, `environment` con valores demo ( DATABASE_URL hacia `db:5432`, URLs con `${FRONT_PORT}`, secretos marcados como `demo`/`cambiar`, `EMAIL_DEV_MODE=true`), publica `${BACK_PORT:-8001}:8001` y espera a `db` con `service_healthy`.
-- **`frontend`**: construye desde `cuep/frontend` con su Dockerfile absoluto, recibe `build.args.API_URL`, publica `${FRONT_PORT:-3001}:3001` y depende de `backend` (forma corta → `service_started`).
+- **`db`**: `postgres:16`, credenciales demo (`cuep` / `cuep_demo_password` / `cuep`), publica `${DB_PORT:-5434}:5432`, guarda datos en `cuep_db_data` y tiene healthcheck con `pg_isready`.
+- **`backend`**: construye desde el contexto `/media/darkseid/DATA/Repos/cuep/backend` con el Dockerfile absoluto de este repo; usa `env_file` de `.env.example`, `environment` con valores demo ( DATABASE_URL hacia `db:5432`, URLs con `${FRONT_PORT}`, secretos marcados como `demo`/`cambiar`, `EMAIL_DEV_MODE=true`), publica `${BACK_PORT:-2013}:2013` y espera a `db` con `service_healthy`.
+- **`frontend`**: construye desde `cuep/frontend` con su Dockerfile absoluto, recibe `build.args.API_URL`, publica `${FRONT_PORT:-2014}:2014` y depende de `backend` (forma corta → `service_started`).
 - Los tres tienen `restart: unless-stopped`. `name: cuep-programa-10` prefija red (`cuep-programa-10_default`) y volumen (`cuep-programa-10_cuep_db_data`) para no mezclarse con otros proyectos.
 
 ### ¿Qué es el healthcheck `pg_isready`, el volumen `cuep_db_data`, `depends_on: service_healthy` y la red bridge?
@@ -73,17 +73,17 @@ Los Dockerfiles copian rutas explícitas, no `COPY . .`, para que `.env` (secret
 - `cuep_db_data` es un volumen named montado en `/var/lib/postgresql/data`: sobrevive a `docker compose down` y solo se borra con `down --volumes`.
 - Compose crea una **red bridge** por defecto (`cuep-programa-10_default`). Los servicios se resuelven por nombre (`db`, `backend`, `frontend`), por eso el backend usa `db:5432` en `DATABASE_URL`, **nunca `localhost`**.
 
-### ¿Por qué los puertos por defecto son 3001, 8001 y 5433 y cómo se sobrescriben?
+### ¿Por qué los puertos por defecto son 2014, 2013 y 5434 y cómo se sobrescriben?
 
-Porque en el host había puertos ocupados: `3000` (Next.js) y `5432` (Postgres), y además se observó `3001` escuchando al redactar. Los defaults evitan el conflicto sin editar archivos:
+Porque en el host había puertos ocupados: `3000` (Next.js) y `5432` (Postgres), y además se observó `2014` escuchando al redactar. Los defaults evitan el conflicto sin editar archivos:
 
 | Variable | Default | Mapeo |
 |---|---|---|
-| `FRONT_PORT` | 3001 | `3001:3001` |
-| `BACK_PORT` | 8001 | `8001:8001` |
-| `DB_PORT` | 5433 | `5433:5432` |
+| `FRONT_PORT` | 2014 | `2014:2014` |
+| `BACK_PORT` | 2013 | `2013:2013` |
+| `DB_PORT` | 5434 | `5434:5432` |
 
-Sintaxis `${VAR:-default}`: si la variable existe se usa; si no, el default. Dentro de la red los puertos son fijos (`db:5432`, contenedor backend `8001`, contenedor frontend `3001`); las variables solo cambian el puerto publicado y las URLs incrustadas. Sobrescritura:
+Sintaxis `${VAR:-default}`: si la variable existe se usa; si no, el default. Dentro de la red los puertos son fijos (`db:5432`, contenedor backend `2013`, contenedor frontend `2014`); las variables solo cambian el puerto publicado y las URLs incrustadas. Sobrescritura:
 
 ```bash
 FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434 docker compose up --build
@@ -99,8 +99,8 @@ mv /media/darkseid/DATA/Repos/cuep/backend/.venv /tmp/venv-cuep-prueba10
 mv /media/darkseid/DATA/Repos/cuep/frontend/node_modules /tmp/node_modules-cuep-prueba10
 cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
 docker compose up --build
-curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8001/docs   # 200
-# abrir http://localhost:3001
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/docs   # 200
+# abrir http://localhost:2014
 mv /tmp/venv-cuep-prueba10 /media/darkseid/DATA/Repos/cuep/backend/.venv
 mv /tmp/node_modules-cuep-prueba10 /media/darkseid/DATA/Repos/cuep/frontend/node_modules
 ```
@@ -109,11 +109,11 @@ Interpretación: `pip` puso las librerías en `/usr/local/lib/python3.12/site-pa
 
 ### ¿Qué hacen `alembic upgrade head` y `python seeds/load.py` en el arranque del backend?
 
-El `CMD` encadena con `&&`: `alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 8001`.
+El `CMD` encadena con `&&`: `alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 2013`.
 
 - `alembic upgrade head` aplica todas las migraciones hasta la revisión más reciente (necesita `alembic.ini`, con `script_location = alembic`, y el historial copiados en la imagen).
 - `python seeds/load.py` siembra la base de forma idempotente: admin, materias, planes, sedes y configuración, con sus plantillas JSON.
-- Luego Uvicorn sirve en `0.0.0.0:8001` (imprescindible para escuchar fuera del contenedor).
+- Luego Uvicorn sirve en `0.0.0.0:2013` (imprescindible para escuchar fuera del contenedor).
 
 Si falla migración o semilla, el `&&` detiene el contenedor: no queda una API apuntando a una base sin migrar. El orden se ve en `docker compose logs -f backend`.
 
@@ -122,11 +122,11 @@ Si falla migración o semilla, el `&&` detiene el contenedor: no queda una API a
 Next.js incrusta las variables `NEXT_PUBLIC_*` **en tiempo de compilación**: cambiarlas en runtime no altera el bundle. Por eso:
 
 ```dockerfile
-ARG API_URL=http://localhost:8001/api/v1
+ARG API_URL=http://localhost:2013/api/v1
 ENV NEXT_PUBLIC_API_URL=$API_URL
 ```
 
-y Compose envía `build.args.API_URL: http://localhost:${BACK_PORT:-8001}/api/v1`. Con `BACK_PORT=8011`, el bundle queda apuntando a `http://localhost:8011/api/v1`. Cambiar el puerto exige **reconstruir** la imagen, no solo reiniciar.
+y Compose envía `build.args.API_URL: http://localhost:${BACK_PORT:-2013}/api/v1`. Con `BACK_PORT=8011`, el bundle queda apuntando a `http://localhost:8011/api/v1`. Cambiar el puerto exige **reconstruir** la imagen, no solo reiniciar.
 
 ### ¿Qué pasó al ejecutar en este entorno y qué se validó en su lugar?
 
@@ -147,9 +147,9 @@ Desde `programs/program-10`:
 1. `cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10`
 2. `docker compose config --quiet` → código 0, sin mensajes.
 3. `docker compose up --build` → en el build aparecen `pip install --no-cache-dir -r requirements.txt` y `npm ci` + `npm run build`: ahí se empaquetan las dependencias. Al terminar: red, volumen `cuep_db_data`, `db` como `Healthy`, `backend` y `frontend` iniciados.
-4. `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8001/docs` → `200` (Swagger UI de FastAPI).
-5. Navegador: `http://localhost:3001` → portada del CUEP; las llamadas al API van a `http://localhost:8001/api/v1`.
-6. `docker compose logs -f backend` → revisiones de Alembic, semillas y `Uvicorn running on http://0.0.0.0:8001`, en ese orden.
+4. `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/docs` → `200` (Swagger UI de FastAPI).
+5. Navegador: `http://localhost:2014` → portada del CUEP; las llamadas al API van a `http://localhost:2013/api/v1`.
+6. `docker compose logs -f backend` → revisiones de Alembic, semillas y `Uvicorn running on http://0.0.0.0:2013`, en ese orden.
 7. `docker compose ps` → los tres servicios activos.
 8. `docker compose down` → baja todo; el volumen se conserva. `docker compose down --volumes` sí borra la BD.
 9. Solo si hay conflicto de puertos: repetir el paso 3 con `FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434` y ajustar URLs a `8011`/`3011`.
@@ -162,7 +162,7 @@ Desde `programs/program-10`:
 
 ### Fallo típico: conflicto de puertos
 
-`up` falla con "port is already allocated" si 3000/5432 (o 3001) están ocupados. Solución sin tocar archivos: sobrescribir variables, p. ej. `FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434 docker compose up --build`, y usar `curl http://localhost:8011/docs` y `http://localhost:3011`. La lógica de empaquetado no cambia.
+`up` falla con "port is already allocated" si 3000/5432 (o 2014) están ocupados. Solución sin tocar archivos: sobrescribir variables, p. ej. `FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434 docker compose up --build`, y usar `curl http://localhost:8011/docs` y `http://localhost:3011`. La lógica de empaquetado no cambia.
 
 ### Fallo típico: build sin red
 
@@ -191,6 +191,14 @@ Porque el servidor de desarrollo tiene PostgreSQL 17 y la imagen del compose usa
 ### ¿Qué secretos copia el script y dónde quedan?
 
 Copia el `.env` real completo: `DATABASE_URL` (con su contraseña), `JWT_SECRET`, `TOTP_ENCRYPTION_KEY`, `R2_*`, `SMTP_*`, `TEXTBEE_*`, `SMS_*`. Solo reescribe el host de la base (`db:5432`) y las URLs locales. Todo queda en `.env.dev-import` con permisos `600`, en `backups/cuep-dev.sql` y en `docker-compose.dev-data.override.yml`; los tres están en el `.gitignore` del programa, así que nunca se commitean. La contraseña se pasa a Compose por una variable de entorno, no por el YAML.
+
+### ¿El daemon me pide sudo? ¿Y si el puerto está ocupado?
+
+Dos incidencias reales al ejecutar el stack: `docker compose up --build` sin privilegios responde `permission denied while trying to connect to the docker API at unix:///var/run/docker.sock` (la solución es `sudo docker compose up --build`, y el script `importar-dev.sh` detecta ese caso y usa `sudo -E env` automáticamente), y el `frontend` puede morir con `Bind for 0.0.0.0:3001 failed: port is already allocated` si el host ya tiene ese puerto ocupado. Por eso los puertos por defecto son 2013 (backend), 2014 (frontend) y 5434 (base de datos), comprobados libres. Si aun así se ocuparan, se liberan (`sudo ss -ltnp | grep 2014`) o se levantan con `sudo env FRONT_PORT=3011 BACK_PORT=2013 DB_PORT=5434 docker compose up --build -d`. Ninguno de los dos casos invalida el empaquetado: las imágenes se construyen igual.
+
+### ¿Qué mensajes del build son errores y cuáles son avisos?
+
+Durante el build del frontend aparecen advertencias `EBADENGINE` (paquetes de desarrollo como `@slidev/cli`, `mermaid` o `pdfjs-dist` piden Node 22 y la imagen usa Node 20) y reintentos de descarga de fuentes de Google Fonts. No son fallos: el build acaba con `✓ Compiled successfully` y genera las 58 páginas estáticas. En el backend, `pip install` instala las 40 dependencias fijadas y el `RUN pip install` es la capa que demuestra el empaquetado.
 
 ### Consecuencia de activar las credenciales reales
 

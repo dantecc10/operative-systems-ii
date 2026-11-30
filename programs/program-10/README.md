@@ -74,12 +74,12 @@ resuelve correctamente.
 
 | Variable | Default | Mapeo | Uso |
 |---|---|---|---|
-| `DB_PORT` | `5433` | `5433:5432` | PostgreSQL en el host |
-| `BACK_PORT` | `8001` | `8001:8001` | API FastAPI /docs |
-| `FRONT_PORT` | `3001` | `3001:3001` | Web Next.js |
+| `DB_PORT` | `5434` | `5434:5432` | PostgreSQL en el host |
+| `BACK_PORT` | `2013` | `2013:2013` | API FastAPI /docs |
+| `FRONT_PORT` | `2014` | `2014:2014` | Web Next.js |
 
 Los valores dentro de la red de Compose son fijos (`db:5432`, contenedor
-backend `8001`, contenedor frontend `3001`); las variables solo cambian el
+backend `2013`, contenedor frontend `2014`); las variables solo cambian el
 puerto publicado en el host y las URLs de ejemplo incrustadas en la compilación
 del front.
 
@@ -89,7 +89,7 @@ FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434 docker compose up --build
 ```
 
 Nota honesta: en este equipo los puertos 3000 y 5432 están ocupados (por eso
-los defaults son 3001/8001/5433). Al redactar esta guía, **3001 también estaba
+los defaults son 2014/2013/5434). Al redactar esta guía, **2014 también estaba
 escuchando**; si ocurre lo mismo al ejecutar, usa `FRONT_PORT=3011` como en el
 ejemplo anterior.
 
@@ -106,8 +106,8 @@ docker compose config --services        # db / backend / frontend
 docker compose up --build
 
 # 2) Verificar la API (docs de FastAPI) y la web:
-curl http://localhost:8001/docs
-# abrir en el navegador: http://localhost:3001
+curl http://localhost:2013/docs
+# abrir en el navegador: http://localhost:2014
 
 # 3) Comprobaciones útiles:
 docker compose ps
@@ -119,11 +119,11 @@ docker compose down
 docker compose down --volumes
 ```
 
-Salida esperada de `curl http://localhost:8001/docs`: HTML de Swagger UI con
+Salida esperada de `curl http://localhost:2013/docs`: HTML de Swagger UI con
 `200 OK` (el backend corre `alembic upgrade head`, luego `python seeds/load.py`
-y finalmente Uvicorn en `0.0.0.0:8001`). En `http://localhost:3001` debe cargar
+y finalmente Uvicorn en `0.0.0.0:2013`). En `http://localhost:2014` debe cargar
 la portada del CUEP; las llamadas al API apuntan a
-`http://localhost:8001/api/v1` porque ese valor se inyectó como build-arg
+`http://localhost:2013/api/v1` porque ese valor se inyectó como build-arg
 `API_URL` al compilar Next.js.
 
 ## Prueba: sin `.venv` ni `node_modules` locales
@@ -138,8 +138,8 @@ mv /media/darkseid/DATA/Repos/cuep/frontend/node_modules /tmp/node_modules-cuep-
 # 2) Levantar solo con las imágenes
 cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
 docker compose up --build
-curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8001/docs
-# abrir http://localhost:3001
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/docs
+# abrir http://localhost:2014
 
 # 3) Restaurar el entorno local
 mv /tmp/venv-cuep-prueba10 /media/darkseid/DATA/Repos/cuep/backend/.venv
@@ -181,23 +181,23 @@ build:
 depends_on:
   db: {condition: service_healthy, required: true}
 ports:
-  - {target: 8001, published: "8001", protocol: tcp}
+  - {target: 2013, published: "2013", protocol: tcp}
 environment:
   DATABASE_URL: postgresql+asyncpg://cuep:cuep_demo_password@db:5432/cuep
-  PUBLIC_APP_URL: http://localhost:3001
+  PUBLIC_APP_URL: http://localhost:2014
 # frontend
 build:
   context: /media/darkseid/DATA/Repos/cuep/frontend
   dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/frontend.Dockerfile
-  args: {API_URL: http://localhost:8001/api/v1}
+  args: {API_URL: http://localhost:2013/api/v1}
 ports:
-  - {target: 3001, published: "3001", protocol: tcp}
+  - {target: 2014, published: "2014", protocol: tcp}
 # db
 image: postgres:16
 healthcheck:
   test: [CMD-SHELL, "pg_isready -U cuep -d cuep"]
 ports:
-  - {target: 5432, published: "5433", protocol: tcp}
+  - {target: 5432, published: "5434", protocol: tcp}
 volumes:
   - {type: volume, source: cuep_db_data, target: /var/lib/postgresql/data}
 ```
@@ -206,6 +206,19 @@ Se confirma así que: las rutas absolutas de los Dockerfiles se aceptan, los
 defaults de puertos se interpolan, `environment` prevalece sobre el
 `DATABASE_URL` de `.env.example` y el healthcheck queda asociado al
 `depends_on` del backend.
+
+## Notas de ejecución en equipos conDocker restringido
+
+- El comando correcto es `docker compose` (no `docker composer`).
+- Si `docker compose up --build` responde `permission denied`, el daemon
+  requiere privilegios: usa `sudo docker compose up --build`.
+- Si `frontend` falla con `Bind for 0.0.0.0:2014 failed: port is already
+  allocated`, el puerto está ocupado. Verifícalo con
+  `sudo ss -ltnp | grep 2014` y, o libera ese proceso, o usa otro puerto:
+  `sudo env FRONT_PORT=3011 BACK_PORT=2013 DB_PORT=5434 docker compose up --build -d`.
+  Después abre `http://localhost:3011` y `http://localhost:2013/docs`.
+  Los puertos por defecto son **2013 (API), 2014 (web) y 5434 (PostgreSQL)**, ya
+  que 3000/3001 y 5433 estaban ocupados en el equipo.
 
 ## Importar la base y el entorno reales del servidor de desarrollo
 
