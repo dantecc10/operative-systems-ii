@@ -9,7 +9,7 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
 
 ## 1. Código completo
 
-### backend.Dockerfile (57 líneas)
+### backend.Dockerfile (63 líneas)
 
 ```text
    1 | # ---------------------------------------------------------------------------
@@ -49,26 +49,32 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   35 | # 3) Código de la aplicación. Se copian rutas EXPLÍCITAS en vez de `COPY . .`:
   36 | #    el contexto del repo hermano contiene .env (secretos reales) y .venv
   37 | #    (dependencias locales); ninguno de los dos debe entrar en la imagen.
-  38 | #    Sí entran: configuración de Alembic, migraciones, app/, semillas con sus
-  39 | #    plantillas JSON y scripts de mantenimiento.
-  40 | COPY alembic.ini alembic app seeds scripts ./
-  41 | 
-  42 | # Sin .pyc y con salida sin buffering: logs directos a stdout del contenedor.
-  43 | ENV PYTHONDONTWRITEBYTECODE=1 \
-  44 |     PYTHONUNBUFFERED=1 \
-  45 |     PYTHONPATH=/app
-  46 | 
-  47 | EXPOSE 2013
-  48 | 
-  49 | # Arranque resiliente y con traza:
-  50 | #  - el log dice en que paso se va (asi se diagnostica sin herramientas);
-  51 | #  - un fallo en migraciones o semillas NO tumba la API: los pasos van con ';'
-  52 | #    y solo uvicorn debe seguir vivo.
-  53 | # Se usa "python -m ..." y no el script de consola porque "python -m" SI anade el
-  54 | # directorio de trabajo al sys.path (el script de consola /usr/local/bin/uvicorn
-  55 | # no lo hace, y el paquete 'app' quedaba como ModuleNotFoundError).
-  56 | # PYTHONPATH=/app lo refuerza por si el cwd cambiara.
-  57 | CMD ["sh", "-c", "echo [boot] cwd=$(pwd); echo [boot] app=$(ls -d /app/app 2>/dev/null || echo FALTA); echo [boot] python=$(command -v python); echo [boot] db=$(echo $DATABASE_URL | cut -d@ -f2); python -m alembic upgrade head; echo [boot] alembic=$?; python seeds/load.py; echo [boot] seeds=$?; exec python -m uvicorn app.main:app --host 0.0.0.0 --port 2013"]
+  38 | #    OJO: al copiar DIRECTORIOS como origen, Docker copia su CONTENIDO, no la
+  39 | #    carpeta; por eso cada carpeta se copia a su propio destino (./app, ./alembic,
+  40 | #    ./seeds, ./scripts). Con un solo `COPY ... ./` todo quedaria aplanado en
+  41 | #    /app y el paquete `app` no existiria.
+  42 | COPY alembic.ini ./
+  43 | COPY alembic ./alembic
+  44 | COPY app ./app
+  45 | COPY seeds ./seeds
+  46 | COPY scripts ./scripts
+  47 | 
+  48 | # Sin .pyc y con salida sin buffering: logs directos a stdout del contenedor.
+  49 | ENV PYTHONDONTWRITEBYTECODE=1 \
+  50 |     PYTHONUNBUFFERED=1 \
+  51 |     PYTHONPATH=/app
+  52 | 
+  53 | EXPOSE 2013
+  54 | 
+  55 | # Arranque resiliente y con traza:
+  56 | #  - el log dice en que paso se va (asi se diagnostica sin herramientas);
+  57 | #  - un fallo en migraciones o semillas NO tumba la API: los pasos van con ';'
+  58 | #    y solo uvicorn debe seguir vivo.
+  59 | # Se usa "python -m ..." y no el script de consola porque "python -m" SI anade el
+  60 | # directorio de trabajo al sys.path (el script de consola /usr/local/bin/uvicorn
+  61 | # no lo hace, y el paquete 'app' quedaba como ModuleNotFoundError).
+  62 | # PYTHONPATH=/app lo refuerza por si el cwd cambiara.
+  63 | CMD ["sh", "-c", "echo [boot] cwd=$(pwd); echo [boot] app=$(ls -d /app/app 2>/dev/null || echo FALTA); echo [boot] python=$(command -v python); echo [boot] db=$(echo $DATABASE_URL | cut -d@ -f2); python -m alembic upgrade head; echo [boot] alembic=$?; python seeds/load.py; echo [boot] seeds=$?; exec python -m uvicorn app.main:app --host 0.0.0.0 --port 2013"]
 ```
 
 ### frontend.Dockerfile (33 líneas)
@@ -688,7 +694,7 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
 
 **`RUN pip install --no-cache-dir -r requirements.txt`** (backend.Dockerfile) — Instala DENTRO de la imagen todas las librerías: FastAPI y Uvicorn (HTTP/ASGI), SQLAlchemy, Alembic y asyncpg (datos), Pydantic y pydantic-settings (validación/configuración), python-jose, passlib, bcrypt, slowapi, cryptography y pyotp (seguridad y 2FA), httpx, python-multipart y email-validator (HTTP/correo), ReportLab, qrcode, pillow, openpyxl, jinja2, html2text, user-agents y geoip2 (PDF, QR, imágenes y archivos), boto3 (R2) y pytest/pytest-asyncio/ruff (pruebas y lint). `--no-cache-dir` evita guardar los paquetes descargados en la capa final. Esta instrucción es el corazón del empaquetado: la imagen ya no necesita el `.venv` del host.
 
-**`COPY alembic.ini alembic app seeds scripts ./`** (backend.Dockerfile) — Copia el código de la aplicación: configuración e historial de migraciones, modelos/routers/schemas/services, semillas con sus plantillas JSON y utilidades de mantenimiento. Se enumeran rutas explícitas en lugar de `COPY . .` para no introducir en la imagen el `.env` con secretos reales ni el `.venv` local. Lo que sí entra es lo que las librerías instaladas ejecutarán.
+**`COPY alembic.ini ./` + `COPY alembic ./alembic` + `COPY app ./app` + `COPY seeds ./seeds` + `COPY scripts ./scripts`** (backend.Dockerfile) — Copian el código de la aplicación: configuración de Alembic, migraciones, el paquete `app/`, las semillas con sus plantillas JSON y los scripts de mantenimiento. Se enumeran rutas explícitas en lugar de `COPY . .` para no meter en la imagen el `.env` con secretos reales ni el `.venv` local. **Cada carpeta se copia a su propio destino** porque, al copiar un directorio como origen, Docker copia su *contenido* y no la carpeta: con un único `COPY alembic.ini alembic app seeds scripts ./` todo quedaría aplanado en `/app` (sin `/app/app`) y el import del paquete fallaría.
 
 **`ENV PYTHONDONTWRITEBYTECODE=1` / `PYTHONUNBUFFERED=1` / `PYTHONPATH=/app`** (backend.Dockerfile) — Desactiva la escritura de archivos `.pyc` y desbufferea stdout/stderr, para que los logs de Uvicorn, Alembic y las semillas aparezcan directamente en `docker compose logs` sin quedar retenidos. **`PYTHONPATH=/app` es imprescindible**: los scripts de consola (`uvicorn`, `alembic`) no añaden el directorio de trabajo al `sys.path`, así que sin esta variable el paquete `app` quedaría como `ModuleNotFoundError: No module named 'app'`.
 

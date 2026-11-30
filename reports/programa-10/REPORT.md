@@ -233,7 +233,7 @@ requirements.txt`, `alembic upgrade head`, `python seeds/load.py` y `uvicorn
 app.main:app --reload`. Aquí **ese mismo procedimiento ocurre dentro de la
 imagen**, de modo que el `.venv` local deja de ser necesario.
 
-### 6.5 `COPY alembic.ini alembic app seeds scripts ./`
+### 6.5 `COPY` de cada carpeta a su propio destino
 
 Copia el código de la aplicación: la configuración de Alembic (`alembic.ini`,
 con `script_location = alembic`), el historial de migraciones, los paquetes
@@ -253,7 +253,7 @@ En un despliegue real se añadiría además un `.dockerignore` en el repo CUEP;
 como este trabajo no puede modificar ese repo, el `COPY` explícito cumple el
 mismo propósito para el contenido de la imagen.
 
-### 6.6 `ENV PYTHONDONTWRITEBYTECODE=1` y `PYTHONUNBUFFERED=1`
+### 6.6 `ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app`
 
 Evita escribir `.pyc` dentro del contenedor y desactiva el buffering de
 stdout/stderr. Los mensajes de Alembic, las semillas y Uvicorn llegan en tiempo
@@ -264,7 +264,7 @@ real a `docker compose logs backend`.
 Documenta el puerto interno del proceso Uvicorn. No lo publica en el host:
 eso lo hace `ports:` en Compose.
 
-### 6.8 `CMD ["sh", "-c", "echo [boot] cwd=…; alembic upgrade head; …; exec uvicorn app.main:app --app-dir /app --host 0.0.0.0 --port 2013"]`
+### 6.8 `CMD ["sh", "-c", "echo [boot] cwd=…; python -m alembic upgrade head; …; exec python -m uvicorn app.main:app --host 0.0.0.0 --port 2013"]`
 
 Es el proceso principal del contenedor. El encadenamiento con `&&` impone el
 orden canónico del proyecto: primero migrar, después sembrar la base
@@ -848,6 +848,42 @@ Además, el `CMD` se hizo **resiliente y con traza**: los pasos van con `;` en
 lugar de `&&` y se imprime `[boot] cwd=…`, `[boot] app=…`, `[boot] alembic=0` y
 `[boot] seeds=0`. Así, un fallo en migraciones o semillas ya **no tumba la
 API** y el log dice en qué punto se rompe.
+
+### 17.1 bis El `COPY` aplanaba la imagen
+
+Con el compose ya blindado, el backend seguía sin importar el paquete. El
+contenedor lo dijo sin ambigüedad:
+
+```text
+/app
+README  __init__.py  assets  core  main.py  models  routers  schemas  services
+alembic.ini  env.py  versions  script.py.mako  load.py  plantillas  manage_users.py …
+ls: cannot access '/app/app': No such file or directory
+```
+
+En `/app` estaban **mezclados** el contenido de `app/`, el de `alembic/`, el de
+`seeds/` y el de `scripts/`: no existía `/app/app`. La causa es una regla de
+Docker que conviene recordar: **al copiar un directorio como origen se copia su
+contenido, no la carpeta**. Con
+
+```dockerfile
+COPY alembic.ini alembic app seeds scripts ./
+```
+
+todo se aplanó en `/app`. La forma correcta es dar a cada carpeta su destino:
+
+```dockerfile
+COPY alembic.ini ./
+COPY alembic ./alembic
+COPY app ./app
+COPY seeds ./seeds
+COPY scripts ./scripts
+```
+
+Además se cambió el arranque a `python -m alembic` y `python -m uvicorn`: la
+forma `python -m` **sí añade el directorio de trabajo al `sys.path`**, mientras
+que el script de consola no, y por eso el paquete se buscaba en el sitio
+equivocado.
 
 ### 17.2 La contraseña de la base y la API caída
 

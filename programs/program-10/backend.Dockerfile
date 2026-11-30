@@ -35,9 +35,15 @@ RUN pip install --no-cache-dir -r requirements.txt
 # 3) Código de la aplicación. Se copian rutas EXPLÍCITAS en vez de `COPY . .`:
 #    el contexto del repo hermano contiene .env (secretos reales) y .venv
 #    (dependencias locales); ninguno de los dos debe entrar en la imagen.
-#    Sí entran: configuración de Alembic, migraciones, app/, semillas con sus
-#    plantillas JSON y scripts de mantenimiento.
-COPY alembic.ini alembic app seeds scripts ./
+#    OJO: al copiar DIRECTORIOS como origen, Docker copia su CONTENIDO, no la
+#    carpeta; por eso cada carpeta se copia a su propio destino (./app, ./alembic,
+#    ./seeds, ./scripts). Con un solo `COPY ... ./` todo quedaria aplanado en
+#    /app y el paquete `app` no existiria.
+COPY alembic.ini ./
+COPY alembic ./alembic
+COPY app ./app
+COPY seeds ./seeds
+COPY scripts ./scripts
 
 # Sin .pyc y con salida sin buffering: logs directos a stdout del contenedor.
 ENV PYTHONDONTWRITEBYTECODE=1 \
