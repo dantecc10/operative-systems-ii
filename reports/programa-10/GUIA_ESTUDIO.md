@@ -179,3 +179,19 @@ Sin `healthcheck`, `depends_on` solo espera a que el contenedor exista, no a que
 ### ¿Por qué `environment` gana sobre `env_file` y por qué el Dockerfile no tiene secretos?
 
 `env_file` carga la plantilla completa (`.env.example`); `environment` tiene prioridad y se usa para tres cosas: apuntar `DATABASE_URL` a `db:5432` en vez de `localhost`, ajustar `PUBLIC_APP_URL`/`CORS_ORIGINS` al `FRONT_PORT`, y fijar secretos demo + `EMAIL_DEV_MODE=true`. `docker compose config` confirma esa precedencia. Los Dockerfiles solo contienen `ENV` de comportamiento (`PYTHONDONTWRITEBYTECODE`, `PYTHONUNBUFFERED`) y la URL pública de build; ninguna credencial real.
+
+### ¿Cómo traigo a Docker la base real del servidor de desarrollo?
+
+Con `./scripts/importar-dev.sh` (sin argumentos ejecuta `dump → env → restore → up`). El script se conecta por SSH a `root@castelancarpinteyro.com`, ejecuta `sudo -u postgres pg_dump -Fp --clean --if-exists -d cuep` en `/opt/cuep`, baja el `.env` del backend, restaura el SQL en el contenedor `db` con `psql` y levanta el stack con un override. No hay que editar el `docker-compose.yml` versionado.
+
+### ¿Por qué el dump es SQL plano y no binario (`-Fc`)?
+
+Porque el servidor de desarrollo tiene PostgreSQL 17 y la imagen del compose usa PostgreSQL 16. Un volcado `-Fc` de 17 lleva una versión de cabecera que `pg_restore` de 16 no entiende ("unsupported version"). El SQL plano es portable entre versiones y se aplica con `psql`, que sí viene en la imagen `postgres:16`.
+
+### ¿Qué secretos copia el script y dónde quedan?
+
+Copia el `.env` real completo: `DATABASE_URL` (con su contraseña), `JWT_SECRET`, `TOTP_ENCRYPTION_KEY`, `R2_*`, `SMTP_*`, `TEXTBEE_*`, `SMS_*`. Solo reescribe el host de la base (`db:5432`) y las URLs locales. Todo queda en `.env.dev-import` con permisos `600`, en `backups/cuep-dev.sql` y en `docker-compose.dev-data.override.yml`; los tres están en el `.gitignore` del programa, así que nunca se commitean. La contraseña se pasa a Compose por una variable de entorno, no por el YAML.
+
+### Consecuencia de activar las credenciales reales
+
+SMTP y TextBee quedan operativos: los correos y SMS que dispare la aplicación desde el contenedor son reales y llegan a destinatarios reales. El script lo advierte pero no pide confirmación. La restauración además usa `--clean`, por lo que la base local se convierte en una réplica de la de desarrollo y pierde los datos demo anteriores. Para volver al modo demo: `docker compose down` y levantar sin el override.

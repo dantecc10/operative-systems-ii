@@ -1,6 +1,6 @@
 # Programa 10 — Material de estudio autónomo: Dockerfiles y Compose
 
-Documento autocontenido: incluye el código íntegro de los tres archivos del
+Documento autocontenido: incluye el código íntegro de los cuatro archivos del
 programa y la explicación de cada directiva y cada clave. No se necesita
 ningún otro documento para estudiarlo.
 
@@ -172,6 +172,173 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   65 |   cuep_db_data:
 ```
 
+### scripts/importar-dev.sh (162 líneas)
+
+```bash
+   1 | #!/usr/bin/env bash
+   2 | # Programa 10 - importar a Docker la base y el entorno reales del servidor de desarrollo.
+   3 | #
+   4 | # Uso:
+   5 | #   ./importar-dev.sh [dump|env|restore|up|status|all]
+   6 | #
+   7 | # Por defecto ejecuta "all": descarga el dump, descarga el .env, restaura la
+   8 | # base local y levanta el stack con el entorno importado.
+   9 | #
+  10 | # ADVERTENCIA: el .env importado contiene credenciales reales de SMTP y
+  11 | # TextBee. Al levantar el backend, los correos y SMS que dispare la app seran
+  12 | # REALES y llegaran a personas reales. Este script no pide confirmacion.
+  13 | 
+  14 | set -euo pipefail
+  15 | 
+  16 | SSH_TARGET="${SSH_TARGET:-root@castelancarpinteyro.com}"
+  17 | REMOTE_REPO="${REMOTE_REPO:-/opt/cuep}"
+  18 | REMOTE_DB="${REMOTE_DB:-cuep}"
+  19 | 
+  20 | ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+  21 | APP_DIR="$ROOT_DIR/programs/program-10"
+  22 | DUMP="$APP_DIR/backups/${REMOTE_DB}-dev.sql"
+  23 | DEV_ENV="$APP_DIR/.env.dev-import"
+  24 | OVERRIDE="$APP_DIR/docker-compose.dev-data.override.yml"
+  25 | BASE_COMPOSE="$APP_DIR/docker-compose.yml"
+  26 | 
+  27 | log() { printf '[importar-dev] %s\n' "$*"; }
+  28 | die() { printf '[importar-dev] ERROR: %s\n' "$*" >&2; exit 1; }
+  29 | 
+  30 | compose_base() {
+  31 |     docker compose -f "$BASE_COMPOSE" "$@"
+  32 | }
+  33 | 
+  34 | compose_import() {
+  35 |     [[ -f "$OVERRIDE" ]] || die "No existe $OVERRIDE; ejecuta primero 'env'."
+  36 |     docker compose -f "$BASE_COMPOSE" -f "$OVERRIDE" "$@"
+  37 | }
+  38 | 
+  39 | do_dump() {
+  40 |     mkdir -p "$(dirname "$DUMP")"
+  41 |     log "Descargando dump SQL de '$REMOTE_DB' desde $SSH_TARGET ..."
+  42 |     # Formato SQL plano: el servidor remoto es PostgreSQL 17 y el contenedor
+  43 |     # local usa PostgreSQL 16, por lo que un dump -Fc no seria portable.
+  44 |     ssh -o BatchMode=yes "$SSH_TARGET" \
+  45 |         "sudo -u postgres pg_dump -Fp --clean --if-exists -d '$REMOTE_DB'" > "$DUMP.tmp"
+  46 |     mv "$DUMP.tmp" "$DUMP"
+  47 |     log "Dump guardado en $DUMP ($(du -h "$DUMP" | cut -f1))"
+  48 | }
+  49 | 
+  50 | do_env() {
+  51 |     log "Descargando $REMOTE_REPO/backend/.env desde $SSH_TARGET ..."
+  52 |     ssh -o BatchMode=yes "$SSH_TARGET" \
+  53 |         "cat '$REMOTE_REPO/backend/.env'" > "$DEV_ENV.tmp"
+  54 |     chmod 600 "$DEV_ENV.tmp"
+  55 | 
+  56 |     python3 - "$DEV_ENV.tmp" "$DEV_ENV" <<'PY'
+  57 | import re
+  58 | import sys
+  59 | 
+  60 | entrada, salida = sys.argv[1], sys.argv[2]
+  61 | lineas = open(entrada, encoding="utf-8").read().splitlines()
+  62 | 
+  63 | def poner(clave, valor):
+  64 |     patron = re.compile(r"^" + re.escape(clave) + r"=")
+  65 |     for i, linea in enumerate(lineas):
+  66 |         if patron.match(linea):
+  67 |             lineas[i] = f"{clave}={valor}"
+  68 |             return
+  69 |     lineas.append(f"{clave}={valor}")
+  70 | 
+  71 | for i, linea in enumerate(lineas):
+  72 |     if linea.startswith("DATABASE_URL="):
+  73 |         # Solo se cambia el host: se conserva el usuario y la contrasena reales.
+  74 |         lineas[i] = re.sub(r"@[^/@]+:5432/", "@db:5432/", linea)
+  75 | 
+  76 | poner("CUEP_API_URL", "http://localhost:8001")
+  77 | poner("PUBLIC_APP_URL", "http://localhost:3001")
+  78 | 
+  79 | with open(salida, "w", encoding="utf-8") as f:
+  80 |     f.write("\n".join(lineas) + "\n")
+  81 | PY
+  82 | 
+  83 |     rm -f "$DEV_ENV.tmp"
+  84 |     chmod 600 "$DEV_ENV"
+  85 |     log "Entorno importado en $DEV_ENV (chmod 600; no se muestra su contenido)"
+  86 | 
+  87 |     cat > "$OVERRIDE" <<'YAML'
+  88 | # Generado por scripts/importar-dev.sh. NO versionar.
+  89 | services:
+  90 |   backend:
+  91 |     env_file:
+  92 |       - ./.env.dev-import
+  93 |     environment:
+  94 |       # La contrasena real viaja dentro de .env.dev-import; Compose la lee
+  95 |       # desde la variable exportada por el script, nunca desde este archivo.
+  96 |       DATABASE_URL: ${CUEP_IMPORT_DATABASE_URL}
+  97 |   frontend:
+  98 |     build:
+  99 |       args:
+ 100 |         API_URL: http://localhost:8001/api/v1
+ 101 | YAML
+ 102 |     log "Override generado en $OVERRIDE"
+ 103 | }
+ 104 | 
+ 105 | exportar_url() {
+ 106 |     [[ -f "$DEV_ENV" ]] || die "Falta $DEV_ENV; ejecuta primero 'env'."
+ 107 |     CUEP_IMPORT_DATABASE_URL="$(grep -m1 '^DATABASE_URL=' "$DEV_ENV" | cut -d= -f2-)"
+ 108 |     export CUEP_IMPORT_DATABASE_URL
+ 109 | }
+ 110 | 
+ 111 | do_restore() {
+ 112 |     [[ -s "$DUMP" ]] || die "Falta el dump; ejecuta primero 'dump'."
+ 113 |     log "Levantando solo el servicio db ..."
+ 114 |     compose_base up -d db
+ 115 | 
+ 116 |     log "Esperando a pg_isready ..."
+ 117 |     for _ in $(seq 1 30); do
+ 118 |         if compose_base exec -T db pg_isready -U cuep -d cuep >/dev/null 2>&1; then
+ 119 |             break
+ 120 |         fi
+ 121 |         sleep 1
+ 122 |     done
+ 123 | 
+ 124 |     log "Restaurando SQL con --clean (esto REEMPLAZA la base local) ..."
+ 125 |     compose_base exec -T db psql -U cuep -d cuep < "$DUMP"
+ 126 | 
+ 127 |     local tablas
+ 128 |     tablas="$(compose_base exec -T db psql -U cuep -d cuep -Atc \
+ 129 |         "select count(*) from information_schema.tables where table_schema='public'")"
+ 130 |     log "Tablas publicas tras la restauracion: $tablas"
+ 131 | }
+ 132 | 
+ 133 | do_up() {
+ 134 |     exportar_url
+ 135 |     log "ADVERTENCIA: SMTP y TextBee reales activos; puede enviar correos y SMS reales."
+ 136 |     log "Levantando el stack con el entorno importado ..."
+ 137 |     compose_import up --build -d
+ 138 |     log "Backend: http://localhost:8001/docs | Frontend: http://localhost:3001"
+ 139 | }
+ 140 | 
+ 141 | do_status() {
+ 142 |     exportar_url
+ 143 |     log "Servicios del stack importado:"
+ 144 |     compose_import ps || true
+ 145 | }
+ 146 | 
+ 147 | do_all() {
+ 148 |     do_dump
+ 149 |     do_env
+ 150 |     do_restore
+ 151 |     do_up
+ 152 | }
+ 153 | 
+ 154 | case "${1:-all}" in
+ 155 |     dump)    do_dump ;;
+ 156 |     env)     do_env ;;
+ 157 |     restore) exportar_url; do_restore ;;
+ 158 |     up)      do_up ;;
+ 159 |     status)  do_status ;;
+ 160 |     all)     do_all ;;
+ 161 |     *)       die "Uso: $0 [dump|env|restore|up|status|all]" ;;
+ 162 | esac
+```
+
 ## 2. Instrucciones y claves explicadas
 
 ### 2.1 Directivas de los Dockerfiles
@@ -251,3 +418,21 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
 | `frontend` | `npm ci` + `npm run build` | Node 20, node_modules exacto del lockfile y bundle `.next` de Next.js 14 |
 
 La consecuencia es la tesis de la práctica: si se apartan el `.venv` y el `node_modules` del host, los contenedores siguen funcionando porque sus dependencias ya están dentro de las imágenes.
+
+### 2.4 Script `scripts/importar-dev.sh`
+
+**`SSH_TARGET`, `REMOTE_REPO`, `REMOTE_DB`** — Parámetros del servidor de desarrollo: `root@castelancarpinteyro.com`, `/opt/cuep` y la base `cuep`. Se pueden sobrescribir por variable de entorno sin editar el script.
+
+**`do_dump()`** — Ejecuta por SSH `sudo -u postgres pg_dump -Fp --clean --if-exists -d cuep`. El formato SQL plano es portable: el servidor remoto usa PostgreSQL 17 y el contenedor local PostgreSQL 16, por lo que un volcado binario (`-Fc`) no se podría restaurar. El resultado se guarda en `backups/cuep-dev.sql`, ignorado por Git.
+
+**`do_env()`** — Descarga `/opt/cuep/backend/.env` a `.env.dev-import` con permisos `600`. Sustituye solo el host de `DATABASE_URL` (de `localhost:5432` a `db:5432`) y ajusta `CUEP_API_URL` y `PUBLIC_APP_URL` a los puertos locales. `SMTP_*`, `TEXTBEE_*`, `R2_*`, `JWT_SECRET` y `TOTP_ENCRYPTION_KEY` se conservan tal cual: por eso la práctica puede enviar correos y SMS reales.
+
+**`do_override()`** — Genera `docker-compose.dev-data.override.yml` con `env_file` para el backend y el build-arg `API_URL` para el frontend. No modifica el `docker-compose.yml` versionado, así que el modo demo sigue intacto.
+
+**`exportar_url()`** — Lee la `DATABASE_URL` del archivo importado y la exporta como `CUEP_IMPORT_DATABASE_URL` para que Compose interpolate el valor en el override; la contraseña nunca aparece en el archivo YAML ni en la salida.
+
+**`do_restore()`** — Levanta solo `db`, espera `pg_isready` y aplica el SQL con `psql -U cuep -d cuep < backups/cuep-dev.sql`. `--clean` reemplaza los objetos existentes, por lo que la base local queda convertida en una réplica de la de desarrollo. Verifica contando las tablas del esquema `public`.
+
+**`do_up()`** — Levanta el stack completo con `-f docker-compose.yml -f docker-compose.dev-data.override.yml`. Imprime una advertencia: SMTP y TextBee reales están activos.
+
+**`set -euo pipefail`** — Cualquier fallo SSH, de descarga o de restauración detiene el script antes de continuar con el siguiente paso.

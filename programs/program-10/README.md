@@ -207,6 +207,36 @@ defaults de puertos se interpolan, `environment` prevalece sobre el
 `DATABASE_URL` de `.env.example` y el healthcheck queda asociado al
 `depends_on` del backend.
 
+## Importar la base y el entorno reales del servidor de desarrollo
+
+`scripts/importar-dev.sh` trae a Docker la base `cuep` y las variables de
+entorno del despliegue real (`root@castelancarpinteyro.com`, `/opt/cuep`):
+
+```bash
+cd programs/program-10
+./scripts/importar-dev.sh          # equivale a: dump → env → restore → up
+./scripts/importar-dev.sh dump     # solo pg_dump por SSH
+./scripts/importar-dev.sh env      # solo .env + override
+./scripts/importar-dev.sh restore  # solo restauración en el contenedor db
+./scripts/importar-dev.sh status
+```
+
+- El volcado se hace en **SQL plano** (`pg_dump -Fp --clean --if-exists`) porque
+  el servidor tiene PostgreSQL 17 y la imagen `postgres:16` no puede leer un
+  dump binario de la versión superior.
+- `backups/cuep-dev.sql`, `.env.dev-import` y
+  `docker-compose.dev-data.override.yml` están ignorados por Git. **Ningún
+  secreto ni dato real se versiona**: se descargan al ejecutar el script.
+- El `DATABASE_URL` importado se reescribe solo en el host (`db:5432`); la
+  contraseña real se conserva y se inyecta a Compose mediante una variable de
+  entorno, nunca en el YAML.
+- **ADVERTENCIA:** el script no pide confirmación. Al levantar el stack se
+  copian `SMTP_*` y `TEXTBEE_*` reales, así que los correos y SMS que genere la
+  aplicación serán reales y llegarán a personas reales. La restauración usa
+  `--clean` y reemplaza la base local del contenedor.
+- Para volver al modo demo, basta con no usar el override:
+  `docker compose down && docker compose up --build`.
+
 ## Limitación honesta del entorno
 
 - Docker CLI 29.1.3 / Compose v5.8.0 están instalados, pero el daemon no es

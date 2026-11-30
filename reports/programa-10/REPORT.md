@@ -766,7 +766,55 @@ docker compose logs -f backend
 docker compose down
 ```
 
-## 17. Bitácora
+## 17. Importación de la base y el entorno reales desde el servidor de desarrollo
+
+`scripts/importar-dev.sh` es un complemento del despliegue: permite que la
+instancia local trabaje con los datos **reales** ya existentes en el servidor
+de desarrollo, en vez de la base de demostración. Se ejecuta desde
+`programs/program-10`:
+
+```bash
+./scripts/importar-dev.sh            # dump -> env -> restore -> up
+./scripts/importar-dev.sh dump
+./scripts/importar-dev.sh env
+./scripts/importar-dev.sh restore
+./scripts/importar-dev.sh up
+./scripts/importar-dev.sh status
+```
+
+Qué hace cada fase:
+
+1. **`dump`:** por SSH a `root@castelancarpinteyro.com`, ejecuta
+   `sudo -u postgres pg_dump -Fp --clean --if-exists -d cuep` y guarda un SQL
+   plano en `backups/cuep-dev.sql`. Se eligió SQL plano y no `-Fc` porque el
+   servidor remoto es PostgreSQL 17 y la imagen local es PostgreSQL 16: un
+   volcado binario de 17 no es restaurable por 16.
+2. **`env`:** baja `/opt/cuep/backend/.env` a `.env.dev-import` (`chmod 600`),
+   cambia únicamente el host de `DATABASE_URL` a `db:5432` y ajusta
+   `CUEP_API_URL`/`PUBLIC_APP_URL` a los puertos locales. El resto de
+   variables —`SMTP_*`, `TEXTBEE_*`, `R2_*`, `JWT_SECRET`,
+   `TOTP_ENCRYPTION_KEY`— se conserva tal cual, que es lo que permite que el
+   correo y los SMS funcionen efectivamente.
+3. **`override`:** genera `docker-compose.dev-data.override.yml` con `env_file`
+   para el backend y `build.args.API_URL` para el frontend, sin tocar el
+   `docker-compose.yml` versionado.
+4. **`restore`:** levanta solo `db`, espera `pg_isready`, aplica el SQL con
+   `psql -U cuep -d cuep` y verifica el número de tablas del esquema `public`.
+5. **`up`:** levanta el stack con ambos archivos Compose e imprime las URLs.
+
+**Seguridad y honestidad:** los tres archivos generados están en el
+`.gitignore` de `programs/program-10`; el repositorio no contiene secretos ni
+datos reales. El script **no pide confirmación**: al levantar el backend, SMTP
+y TextBee reales quedan activos y cualquier notificación que dispare la app
+será un correo o SMS real. La restauración con `--clean` reemplaza la base
+local. Para regresar al modo demo basta `docker compose down` y levantar sin el
+override.
+
+Verificación realizada aquí: `bash -n`, descarga real del SQL (27 MB) y
+`docker compose config --quiet` con el override. No se levantó el stack porque
+el daemon Docker no es accesible en este equipo.
+
+## 18. Bitácora
 
 | Fecha | Acción | Resultado |
 |---|---|---|

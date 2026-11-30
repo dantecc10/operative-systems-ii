@@ -1,0 +1,5 @@
+# Archivos generados por scripts/importar-dev.sh: pueden contener secretos reales.
+*.dump
+backups/*.sql
+.env.dev-import
+docker-compose.dev-data.override.yml
