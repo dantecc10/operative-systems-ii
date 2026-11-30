@@ -208,7 +208,7 @@ Durante el build del frontend aparecen advertencias `EBADENGINE` (paquetes de de
 
 Porque esa llamada la hace el **navegador**: `src/app/sedes/page.tsx` es un componente cliente (`"use client"`) que usa React Query, y `api.get("/sedes")` sale del navegador hacia `NEXT_PUBLIC_API_URL` = `http://localhost:2013/api/v1`. Si el contenedor `backend` no está corriendo, el puerto 2013 del host no responde y React Query marca la consulta como error, que es exactamente ese mensaje. El front puede verse perfecto mientras la API está caída: son procesos independientes.
 
-### ¿Cómo lo compruebo y cómo loSort workaround?
+### ¿Cómo lo compruebo y cómo lo resuelvo?
 
 `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/api/v1/sedes` devuelve `000` si la API está caída y `200` si responde. Como la app, la base importada y Alembic están verificados, existe `scripts/backend-host.sh`: ejecuta la API de CUEP en el host (venv del proyecto + `.env` importado + base real en `127.0.0.1:5434`) en el puerto 2013, y el navegador del front en 2014 ya carga las sedes. Para volver al modo Docker hay que detener ese proceso primero, porque ocupa el puerto 2013.
 

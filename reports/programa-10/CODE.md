@@ -393,6 +393,57 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
  213 | esac
 ```
 
+### scripts/backend-host.sh (46 líneas)
+
+```bash
+   1 | #!/usr/bin/env bash
+   2 | # Programa 10 - levantar SOLO el backend en el host, usando el entorno y la
+   3 | # base de datos reales importados del servidor de desarrollo.
+   4 | #
+   5 | # Util cuando el contenedor 'backend' no arranca pero el front (contenedor en
+   6 | # 2014) ya estaLevantado: el navegador pide la API a http://localhost:2013 y
+   7 | # este proceso la responde en el host.
+   8 | #
+   9 | #   ./scripts/backend-host.sh          # arranque en primer plano (Ctrl+C para salir)
+  10 | #
+  11 | # Requisitos: venv del backend de CUEP y la base importada en el contenedor db.
+  12 | 
+  13 | set -euo pipefail
+  14 | 
+  15 | ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+  16 | APP_DIR="$ROOT_DIR/programs/program-10"
+  17 | DEV_ENV="$APP_DIR/.env.dev-import"
+  18 | CUEP_BACKEND="${CUEP_BACKEND:-/media/darkseid/DATA/Repos/cuep/backend}"
+  19 | BACK_PORT="${BACK_PORT:-2013}"
+  20 | DB_PORT="${DB_PORT:-5434}"
+  21 | DB_PASSWORD="${DB_PASSWORD:-cuep_demo_password}"
+  22 | 
+  23 | log() { printf '[backend-host] %s\n' "$*"; }
+  24 | die() { printf '[backend-host] ERROR: %s\n' "$*" >&2; exit 1; }
+  25 | 
+  26 | [[ -f "$DEV_ENV" ]] || die "Falta $DEV_ENV; ejecuta antes './scripts/importar-dev.sh env'."
+  27 | [[ -x "$CUEP_BACKEND/.venv/bin/uvicorn" ]] || die "No encuentro el venv en $CUEP_BACKEND/.venv"
+  28 | 
+  29 | log "Levantando la API de CUEP en el host, puerto $BACK_PORT"
+  30 | log "Base de datos: contenedor db en 127.0.0.1:$DB_PORT"
+  31 | log "Front (contenedor): http://localhost:${FRONT_PORT:-2014}"
+  32 | 
+  33 | cd "$CUEP_BACKEND"
+  34 | exec ./.venv/bin/python - <<PY
+  35 | from dotenv import load_dotenv
+  36 | import os
+  37 | 
+  38 | load_dotenv("$DEV_ENV")
+  39 | os.environ["DATABASE_URL"] = "postgresql+asyncpg://cuep:${DB_PASSWORD}@127.0.0.1:${DB_PORT}/cuep"
+  40 | os.environ["CUEP_API_URL"] = "http://localhost:${BACK_PORT}"
+  41 | os.environ.setdefault("PUBLIC_APP_URL", "http://localhost:${FRONT_PORT:-2014}")
+  42 | os.environ["CORS_ORIGINS"] = '["http://localhost:${FRONT_PORT:-2014}"]'
+  43 | 
+  44 | import uvicorn
+  45 | uvicorn.run("app.main:app", host="0.0.0.0", port=${BACK_PORT}, log_level="info")
+  46 | PY
+```
+
 ## 2. Instrucciones y claves explicadas
 
 ### 2.1 Directivas de los Dockerfiles
