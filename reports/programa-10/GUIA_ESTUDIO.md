@@ -204,6 +204,14 @@ Dos incidencias reales al ejecutar el stack: `docker compose up --build` sin pri
 
 Durante el build del frontend aparecen advertencias `EBADENGINE` (paquetes de desarrollo como `@slidev/cli`, `mermaid` o `pdfjs-dist` piden Node 22 y la imagen usa Node 20) y reintentos de descarga de fuentes de Google Fonts. No son fallos: el build acaba con `✓ Compiled successfully` y genera las 58 páginas estáticas. En el backend, `pip install` instala las 40 dependencias fijadas y el `RUN pip install` es la capa que demuestra el empaquetado.
 
+### ¿Por qué el front dice "No pudimos cargar las sedes"?
+
+Porque esa llamada la hace el **navegador**: `src/app/sedes/page.tsx` es un componente cliente (`"use client"`) que usa React Query, y `api.get("/sedes")` sale del navegador hacia `NEXT_PUBLIC_API_URL` = `http://localhost:2013/api/v1`. Si el contenedor `backend` no está corriendo, el puerto 2013 del host no responde y React Query marca la consulta como error, que es exactamente ese mensaje. El front puede verse perfecto mientras la API está caída: son procesos independientes.
+
+### ¿Cómo lo compruebo y cómo loSort workaround?
+
+`curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/api/v1/sedes` devuelve `000` si la API está caída y `200` si responde. Como la app, la base importada y Alembic están verificados, existe `scripts/backend-host.sh`: ejecuta la API de CUEP en el host (venv del proyecto + `.env` importado + base real en `127.0.0.1:5434`) en el puerto 2013, y el navegador del front en 2014 ya carga las sedes. Para volver al modo Docker hay que detener ese proceso primero, porque ocupa el puerto 2013.
+
 ### Consecuencia de activar las credenciales reales
 
 SMTP y TextBee quedan operativos: los correos y SMS que dispare la aplicación desde el contenedor son reales y llegan a destinatarios reales. El script lo advierte pero no pide confirmación. La restauración además usa `--clean`, por lo que la base local se convierte en una réplica de la de desarrollo y pierde los datos demo anteriores. Para volver al modo demo: `docker compose down` y levantar sin el override.

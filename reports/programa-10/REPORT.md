@@ -877,6 +877,31 @@ piden Node 22 (`@slidev/cli`, `mermaid`, `pdfjs-dist`) y reintentos de
 descarga de fuentes de Google Fonts. Son advertencias, no errores: el build
 terminó con `✓ Compiled successfully` y generó las 58 páginas estáticas.
 
+### 17.3 Vía de escape: backend en el host
+
+Con el front ya servido en `2014` y el contenedor `backend` sin levantar, la
+página de sedes mostraba *"No pudimos cargar las sedes"*. Se comprobó que esa
+llamada la hace el **navegador** (`src/app/sedes/page.tsx` es un componente
+cliente con React Query), es decir, va a `http://localhost:2013/api/v1/sedes`.
+Por tanto, basta con que **algo** atienda el puerto 2013 del host.
+
+Se añadió `scripts/backend-host.sh`, que ejecuta la API de CUEP fuera de
+Docker usando el venv del proyecto, el `.env` importado y la base real
+publicada en `127.0.0.1:5434`:
+
+```bash
+cd programs/program-10 && ./scripts/backend-host.sh
+```
+
+Verificado en este equipo: `GET /api/v1/sedes` → **200** con las sedes reales
+del servidor, y la respuesta incluye
+`access-control-allow-origin: http://localhost:2014`, que es lo que permite
+al navegador del front en 2014 leer la respuesta.
+
+Esto aísla el problema: la aplicación, la configuración y los datos son
+correctos; lo que falla es el arranque del contenedor `backend`, cuyo log hay
+que revisar con `sudo docker compose logs backend`.
+
 ## 18. Bitácora
 
 | Fecha | Acción | Resultado |

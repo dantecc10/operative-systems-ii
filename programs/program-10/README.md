@@ -252,6 +252,23 @@ cd programs/program-10
 - Para volver al modo demo, basta con no usar el override:
   `docker compose down && docker compose up --build`.
 
+## Levantar solo el backend en el host (si el contenedor no arranca)
+
+Si el contenedor `backend` no levanta pero el front ya está sirviendo en
+`2014`, la API se puede ejecutar en el host contra la **misma base importada**:
+
+```bash
+cd programs/program-10
+./scripts/backend-host.sh          # Ctrl+C para detenerlo
+```
+
+El script carga `.env.dev-import`, apunta la `DATABASE_URL` al contenedor `db`
+publicado en `127.0.0.1:5434` y levanta Uvicorn en `0.0.0.0:2013`. Como la
+página de sedes es un componente cliente (React Query), el navegador pide
+`http://localhost:2013/api/v1/sedes` y recibe los datos reales. Si después
+quieres levantar el backend en Docker, detén antes este proceso para no tener
+conflicto de puerto.
+
 ## Limitación honesta del entorno
 
 - Docker CLI 29.1.3 / Compose v5.8.0 están instalados, pero el daemon no es
