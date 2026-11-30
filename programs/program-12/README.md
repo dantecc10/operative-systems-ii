@@ -5,7 +5,7 @@
 > el programa, cómo levantarlo sin Docker y con Docker, el guion de la
 > presentación y cómo leer los logs.
 
-Cuatro nodos (`N#1` … `N#4`) se comunican por TCP y se vigilan con heartbeats UDP. El servidor activo es siempre el **menor ID vivo**. Si el servidor se detiene, cualquier cliente puede asumir el rol; de hecho lo hace automáticamente el menor ID vivo distinto del caído.
+Cuatro nodos (`N#1` … `N#4`) se comunican por TCP y se vigilan con heartbeats UDP. El servidor activo es siempre el **menor ID vivo**. Si el servidor se detiene, cualquier cliente puede asumir el rol; de hecho lo hace automáticamente el menor ID vivo distinto del caído. Un par que no se puede resolver (porque su contenedor está parado) **no mata al nodo**: se reintenta en cada ciclo, de modo que el failover siempre ocurre.
 
 ## Archivos
 
