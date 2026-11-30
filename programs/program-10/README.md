@@ -53,7 +53,7 @@ resuelve correctamente.
 | `COPY requirements.txt` + `RUN pip install --no-cache-dir -r …` | Todas las dependencias Python con versión fija | Se hace antes de copiar el código para reutilizar la caché; `--no-cache-dir` no guarda los `.whl` |
 | `COPY alembic.ini alembic app seeds scripts ./` | Migraciones, código, semillas y scripts | Son el código que las librerías empaquetadas van a ejecutar; excluye `.env` y `.venv` |
 | `ENV PYTHONDONTWRITEBYTECODE` / `PYTHONUNBUFFERED` | Comportamiento de Python en contenedor | Logs directos a stdout, sin `.pyc` |
-| `CMD ["sh","-c","alembic upgrade head && …"]` | Arranque: migrar → sembrar → servir | La imagen ya trae todo lo necesario para ese comando |
+| `CMD ["sh","-c","alembic upgrade head; …; exec uvicorn …"]` | Arranque: migrar → sembrar → servir, con marcas `[boot]` en el log | La imagen ya trae todo lo necesario para ese comando |
 | `FROM node:20-alpine` | Node y npm | Base de Next.js 14 |
 | `ARG API_URL` + `ENV NEXT_PUBLIC_API_URL` | URL de la API **incrustada en el bundle** | `NEXT_PUBLIC_*` se resuelve en compile time, no en runtime |
 | `COPY package.json package-lock.json` + `RUN npm ci` | Árbol exacto de dependencias JS | `npm ci` respeta el lockfile; capa cacheable |

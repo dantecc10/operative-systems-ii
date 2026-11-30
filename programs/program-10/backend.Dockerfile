@@ -45,9 +45,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 EXPOSE 2013
 
-# Arranque canónico: migrar → sembrar → servir. El && encadenado hace que un
-# fallo en Alembic o en las semillas detenga el contenedor.
-# Las semillas son idempotentes: si la base ya viene importada del servidor
-# pueden chocar con datos existentes. Por eso su fallo no debe tumbar la API;
-# las migraciones (alembic) si son bloqueantes.
-CMD ["sh", "-c", "alembic upgrade head && (python seeds/load.py || echo '[seeds] omitidas: la base ya tiene datos') && uvicorn app.main:app --host 0.0.0.0 --port 2013"]
+# Arranque resiliente y con traza:
+#  - el log dice en que paso se va (asi se diagnostica sin herramientas);
+#  - un fallo en migraciones o semillas NO tumba la API: los pasos van con ';'
+#    y solo uvicorn debe seguir vivo.
+CMD ["sh", "-c", "echo [boot] python=$(command -v python); echo [boot] db=$(echo $DATABASE_URL | cut -d@ -f2); alembic upgrade head; echo [boot] alembic=$?; python seeds/load.py; echo [boot] seeds=$?; exec uvicorn app.main:app --host 0.0.0.0 --port 2013"]

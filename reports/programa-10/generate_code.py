@@ -47,7 +47,7 @@ EXPLICACIONES = r"""
 
 **`EXPOSE 2013`** (backend.Dockerfile) — Documenta que el proceso escucha en el puerto 2013 dentro de la red de contenedores. No publica nada por sí solo: el mapeo real lo hace `ports` en Compose.
 
-**`CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 2013"]`** (backend.Dockerfile) — Proceso principal del contenedor. Encadena en orden las migraciones, la carga idempotente de semillas y el servidor ASGI. El `&&` garantiza que si falla la migración o la semilla, el contenedor se detenga en vez de servir una base incompleta. Todas las herramientas invocadas ya están en la imagen.
+**`CMD`** (backend.Dockerfile) — Proceso principal del contenedor. Encadena en orden las migraciones, la carga idempotente de semillas y el servidor ASGI, pero con `;` en lugar de `&&` y con marcas `[boot]`: el log dice en qué paso va y **un fallo en Alembic o en las semillas ya no tumba la API**, porque solo `uvicorn` debe seguir vivo. El `exec` final reemplaza el shell por Uvicorn para que reciba las señales de forma directa. Todas las herramientas invocadas ya están en la imagen.
 
 **`FROM node:20-alpine`** (frontend.Dockerfile) — imagen base con Node.js 20, npm y la distribución Alpine. Aporta el entorno de ejecución JavaScript y las herramientas de compilación de Next.js.
 

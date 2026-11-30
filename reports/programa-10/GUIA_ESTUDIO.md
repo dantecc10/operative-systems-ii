@@ -109,7 +109,7 @@ Interpretación: `pip` puso las librerías en `/usr/local/lib/python3.12/site-pa
 
 ### ¿Qué hacen `alembic upgrade head` y `python seeds/load.py` en el arranque del backend?
 
-El `CMD` encadena con `&&`: `alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 2013`.
+El `CMD` encadena migraciones, semillas y servidor, pero con `;` y marcas `[boot]`: `alembic upgrade head; python seeds/load.py; exec uvicorn app.main:app --host 0.0.0.0 --port 2013`. Así el log dice en qué paso va y un fallo en migraciones o semillas no tumba la API.
 
 - `alembic upgrade head` aplica todas las migraciones hasta la revisión más reciente (necesita `alembic.ini`, con `script_location = alembic`, y el historial copiados en la imagen).
 - `python seeds/load.py` siembra la base de forma idempotente: admin, materias, planes, sedes y configuración, con sus plantillas JSON.

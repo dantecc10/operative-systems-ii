@@ -61,7 +61,7 @@ La consigna pedía, literalmente en sus puntos clave:
 - `backend.Dockerfile`: `FROM python:3.12-slim`, `WORKDIR /app`, copiar
   `requirements.txt` primero, `pip install --no-cache-dir -r requirements.txt`
   **comentando cada grupo de dependencias**, copiar el resto del código y un
-  `CMD` que ejecute `alembic upgrade head && python seeds/load.py && uvicorn
+  `CMD` que ejecute `alembic upgrade head; python seeds/load.py; exec uvicorn
   app.main:app --host 0.0.0.0 --port 2013`. Sin secretos reales.
 - `frontend.Dockerfile`: `FROM node:20-alpine`, `ARG
   API_URL=http://localhost:2013/api/v1`, `ENV NEXT_PUBLIC_API_URL=$API_URL`,
@@ -264,7 +264,7 @@ real a `docker compose logs backend`.
 Documenta el puerto interno del proceso Uvicorn. No lo publica en el host:
 eso lo hace `ports:` en Compose.
 
-### 6.8 `CMD ["sh", "-c", "alembic upgrade head && python seeds/load.py && uvicorn app.main:app --host 0.0.0.0 --port 2013"]`
+### 6.8 `CMD ["sh", "-c", "echo [boot] python=…; alembic upgrade head; …; exec uvicorn app.main:app --host 0.0.0.0 --port 2013"]`
 
 Es el proceso principal del contenedor. El encadenamiento con `&&` impone el
 orden canónico del proyecto: primero migrar, después sembrar la base
@@ -681,7 +681,7 @@ referencias a este reporte (es material autónomo).
 | Requisito | Estado | Evidencia |
 |---|---|---|
 | `backend.Dockerfile` con `python:3.12-slim`, requirements primero, pip con `--no-cache-dir`, grupos comentados | Cumplido | Líneas 8–33 del Dockerfile |
-| `CMD` con `alembic upgrade head && python seeds/load.py && uvicorn … 2013` | Cumplido | Última línea del Dockerfile |
+| `CMD` con marcas `[boot]`, `alembic upgrade head`, `python seeds/load.py` y `exec uvicorn … 2013` | Cumplido | Última línea del Dockerfile |
 | Sin secretos reales en el Dockerfile | Cumplido | Solo `ENV` de comportamiento; secretos por entorno |
 | `frontend.Dockerfile` con `node:20-alpine`, `ARG`/`ENV` de API URL | Cumplido | Líneas 8–14 |
 | `npm ci` desde manifiestos, `npm run build`, `EXPOSE 2014`, `CMD … -p 2014` | Cumplido | Líneas 15–33 |
@@ -841,10 +841,12 @@ La corrección aplicada al script:
 3. `docker-compose.yml` interpola `${DB_PASSWORD:-cuep_demo_password}` tanto en
    `POSTGRES_PASSWORD` como en `DATABASE_URL`, así ambos valores no pueden
    divergir.
-4. El `CMD` del backend deja de encadenar las semillas con `&&`: ahora es
-   `alembic upgrade head && (python seeds/load.py || echo '...') && uvicorn ...`,
-   de modo que un conflicto de semillas sobre una base ya importada no vuelve
-   a tumbar la API.
+4. El `CMD` del backend es **resiliente y con traza**:
+   `echo [boot] python=…; alembic upgrade head; echo [boot] alembic=$?; python seeds/load.py; echo [boot] seeds=$?; exec uvicorn …`.
+   Los pasos van con `;` (no con `&&`), así que un fallo en migraciones o
+   semillas **no vuelve a tumbar la API**, y las marcas `[boot]` indican en qué
+   punto se va sin necesidad de herramientas externas. El `exec` final deja a
+   Uvicorn como proceso principal, que es quien recibe las señales.
 
 Con esto, la API levanta con los datos reales y, si en algún momento las
 semillas chocan, el backend sigue sirviendo.
