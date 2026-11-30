@@ -20,6 +20,10 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 | `program-6` | Buffer máximo + páginas + bloques + `/proc/PID` | Completo |
 | `program-7` | Estadísticos secuenciales con 130 millones de edades | Completo (secuencial) |
 | `program-8` | Estadísticos paralelos con hilos y comparación | Completo (10.32x en 16 hilos) |
+| `program-9` | Un hilo por núcleo, una métrica por hilo | Completo |
+| `program-10` | Docker: empaquetado de dependencias de CUEP | Completo |
+| `program-11` | RPC distribuido de cuatro métricas | Completo |
+| `program-12` | Red de cuatro nodos con tolerancia a fallos | Completo |
 
 ## PARCIAL #1 — Gestión de memoria
 
@@ -128,6 +132,25 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 - **Resultado real:** secuencial `1.4468 s`, paralelo `0.1402 s`, aceleración `10.32x`, resultados idénticos.
 - **Criterio de aceptación:** se reportan tiempos por hilo y total, y una comparación explícita con la versión secuencial.
 
+## PARCIAL #4 — Prácticas finales del audio (`de-la-rosa.ogg`)
+
+### Requisito 8: un hilo por core, una métrica por hilo
+
+- **Estado:** Completo (`program-9.c`). Cuatro hilos fijados a cores distintos con `pthread_setaffinity_np`, uno por métrica, con medición y comparación secuencial/paralela.
+
+### Requisito 9: Docker como empaquetado de dependencias
+
+- **Estado:** Completo (`programs/program-10/`). Dockerfile del backend instala Python 3.12 y todas las librerías de `requirements.txt`, aplica migraciones y semillas; el del frontend instala Node, `npm ci` y compila Next.js. `docker-compose.yml` empaqueta PostgreSQL 16, variables de entorno, healthcheck y puertos configurables. Énfasis: la aplicación funciona sin `.venv` ni `node_modules` locales.
+- **Limitación del entorno:** el daemon Docker no es accesible para el usuario actual; se validó la sintaxis del compose.
+
+### Requisito 10: red de cuatro nodos con tolerancia a fallos
+
+- **Estado:** Completo (`programs/program-12/`). Cuatro contenedores con heartbeats, servidor = menor ID vivo y promoción automática al caer el principal.
+
+### Requisito 11: RPC distribuido de cuatro métricas
+
+- **Estado:** Completo (`programs/program-11/`). `estadisticos.x` con cuatro programas RPC; cada servidor regenera el dataset con la semilla enviada y devuelve una métrica; el cliente llama a los cuatro.
+
 ## Orden de ataque recomendado
 
 1. `program-3`: carga efectiva de binarios con copia byte a byte en marcos reales. **Completado.**
@@ -136,6 +159,10 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 4. `program-6`: integración buffer + páginas + `/proc/PID` (requisito 4). **Completado.**
 5. `program-7`: estadísticos secuenciales (requisito 7). **Completado.**
 6. `program-8`: estadísticos paralelos y comparación (requisito 7.1.2). **Completado.**
+7. `program-9`: un hilo por core y una métrica por hilo. **Completado.**
+8. `program-10`: Docker CUEP (empaquetado de dependencias). **Completado.**
+9. `program-11`: RPC distribuido de cuatro métricas. **Completado.**
+10. `program-12`: red de cuatro nodos con tolerancia a fallos. **Completado.**
 
 ## Checklist por programa nuevo
 

@@ -45,6 +45,10 @@ Mtro. Rafael de la Rosa Flores
 | 6 | Buffer máximo, páginas, bloques y verificación en `/proc/PID` | [Abrir](reports/programa-6/REPORT.md) |
 | 7 | Estadísticos secuenciales con 130 millones de edades | [Abrir](reports/programa-7/REPORT.md) |
 | 8 | Estadísticos paralelos con hilos y comparación de tiempos | [Abrir](reports/programa-8/REPORT.md) |
+| 9 | Un hilo por núcleo: promedio, moda, varianza y mediana | [Abrir](reports/programa-9/REPORT.md) |
+| 10 | Docker: empaquetado de dependencias de CUEP (front + back) | [Abrir](reports/programa-10/REPORT.md) |
+| 11 | RPC distribuido: cuatro servicios, una métrica por nodo | [Abrir](reports/programa-11/REPORT.md) |
+| 12 | Red de cuatro nodos con servidor tolerante a fallos | [Abrir](reports/programa-12/REPORT.md) |
 
 ## Administración de la memoria
 
