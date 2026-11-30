@@ -59,6 +59,9 @@ static void imprimir_estado(void);
 
 static Nodo nodos[NUM_NODOS + 1];
 static struct sockaddr_in dirs[NUM_NODOS + 1];
+static int resuelto[NUM_NODOS + 1];   /* 1 si el par ya tiene direccion */
+static int avisado[NUM_NODOS + 1];   /* 1 si ya se avisó del fallo de DNS */
+static char plantilla_global[128];    /* plantilla de nombres de los pares */
 static pthread_mutex_t tabla_mtx = PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t fin = 0;
 static volatile sig_atomic_t escucha_fd = -1;
@@ -156,85 +159,134 @@ static void inicializar_tabla(void) {
     servidor = 1;
 }
 
-/* Resuelve n1..n4 (o la IP indicada) y guarda las direcciones en dirs[]. */
-static int preparar_direcciones(const char *plantilla) {
+/* Resuelve un par (n1..n4 o la IP indicada) y guarda su direccion.
+ * NO es fatal: si el par no existe todavia (por ejemplo, porque su contenedor
+ * esta detenido) el nodo sigue vivo y lo reintentara en el siguiente ciclo.
+ * Devuelve 0 si se resolvio y -1 si no. */
+static int resolver_uno(int i, int silencioso) {
     struct addrinfo indicaciones;
     struct addrinfo *resultado;
     char host[128];
     char puerto[16];
-    int i;
+
+    if (strstr(plantilla_global, "%d") != NULL)
+        snprintf(host, sizeof(host), plantilla_global, i);
+    else
+        snprintf(host, sizeof(host), "%s", plantilla_global);
+    snprintf(puerto, sizeof(puerto), "%d", puerto_base + i);
 
     memset(&indicaciones, 0, sizeof(indicaciones));
     indicaciones.ai_family = AF_INET;
     indicaciones.ai_socktype = SOCK_STREAM;
     indicaciones.ai_flags = AI_NUMERICSERV;
 
-    for (i = 1; i <= NUM_NODOS; i++) {
-        if (strstr(plantilla, "%d") != NULL)
-            snprintf(host, sizeof(host), plantilla, i);
-        else
-            snprintf(host, sizeof(host), "%s", plantilla);
-        snprintf(puerto, sizeof(puerto), "%d", puerto_base + i);
-
-        resultado = NULL;
-        if (getaddrinfo(host, puerto, &indicaciones, &resultado) != 0 ||
-            resultado == NULL) {
-            fprintf(stderr, "N#%d: no se pudo resolver %s:%s\n",
+    resultado = NULL;
+    if (getaddrinfo(host, puerto, &indicaciones, &resultado) != 0 || resultado == NULL) {
+        if (resuelto[i]) {
+            fprintf(stderr, "N#%d: el par %s:%s dejo de resolverse\n",
                     id_local, host, puerto);
-            return -1;
+        } else if (!silencioso && !avisado[i]) {
+            fprintf(stderr, "N#%d: no se pudo resolver %s:%s (se reintentara)\n",
+                    id_local, host, puerto);
         }
-        memcpy(&dirs[i], resultado->ai_addr, sizeof(dirs[i]));
-        freeaddrinfo(resultado);
+        avisado[i] = 1;
+        resuelto[i] = 0;
+        return -1;
     }
+
+    memcpy(&dirs[i], resultado->ai_addr, sizeof(dirs[i]));
+    freeaddrinfo(resultado);
+    if (!resuelto[i] && avisado[i])
+        printf("N#%d: par %s resuelto de nuevo\n", id_local, host);
+    resuelto[i] = 1;
+    avisado[i] = 0;
     return 0;
 }
 
-/* Conexion TCP no bloqueante con plazo de 500 ms; devuelve -1 si falla. */
-static int conectar_tcp(int id) {
-    int fd;
-    int banderas;
-    int rc;
-    struct sockaddr_in dir;
-    struct timeval espera;
-    fd_set escritura;
-    int error;
-    socklen_t tam = sizeof(error);
+/* Resuelve n1..n4 (o la IP indicada) y guarda las direcciones en dirs[].
+ * Un par que no se puede resolver no es un error fatal: el nodo continua
+ * vivo, lo marca como inalcanzable y lo reintentara mas tarde. */
+static int preparar_direcciones(const char *plantilla) {
+    int i;
+    int fallos = 0;
 
-    fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        perror("socket");
-        return -1;
+    snprintf(plantilla_global, sizeof(plantilla_global), "%s", plantilla);
+
+    for (i = 1; i <= NUM_NODOS; i++) {
+        if (resolver_uno(i, 0) != 0)
+            fallos++;
     }
-    dir = dirs[id];
-    banderas = fcntl(fd, F_GETFL, 0);
-    if (banderas < 0 || fcntl(fd, F_SETFL, banderas | O_NONBLOCK) < 0) {
-        close(fd);
-        return -1;
+    if (fallos > 0)
+        printf("N#%d: %d par(es) sin resolver al inicio; se reintentara\n",
+               id_local, fallos);
+    return 0;
+}
+
+/* Conexion TCP no bloqueante con plazo de 500 ms; devuelve -1 si falla.
+ * Si la direccion guardada no funciona (por ejemplo, porque el contenedor del
+ * par se recreo y cambio de IP) se re-resuelve el nombre y se reintenta una
+ * vez. */
+static int conectar_tcp(int id) {
+    int intento;
+
+    for (intento = 0; intento < 2; intento++) {
+        int fd;
+        int banderas;
+        int rc;
+        struct sockaddr_in dir;
+        struct timeval espera;
+        fd_set escritura;
+        int error;
+        socklen_t tam = sizeof(error);
+
+        if (intento == 1) {
+            /* Segundo intento: nombre re-resuelto (IP puede haber cambiado). */
+            resolver_uno(id, 1);
+            if (!resuelto[id])
+                return -1;
+        } else if (!resuelto[id]) {
+            resolver_uno(id, 1);
+            if (!resuelto[id])
+                return -1;
+        }
+
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) {
+            perror("socket");
+            return -1;
+        }
+        dir = dirs[id];
+        banderas = fcntl(fd, F_GETFL, 0);
+        if (banderas < 0 || fcntl(fd, F_SETFL, banderas | O_NONBLOCK) < 0) {
+            close(fd);
+            return -1;
+        }
+        rc = connect(fd, (struct sockaddr *)&dir, sizeof(dir));
+        if (rc < 0 && errno == EINPROGRESS) {
+            FD_ZERO(&escritura);
+            FD_SET(fd, &escritura);
+            espera.tv_sec = 0;
+            espera.tv_usec = 500000;
+            rc = select(fd + 1, NULL, &escritura, NULL, &espera);
+            if (rc > 0)
+                getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &tam);
+            else
+                error = ETIMEDOUT;
+        } else {
+            error = (rc == 0) ? 0 : errno;
+        }
+        if (error != 0) {
+            close(fd);
+            continue; /* se reintenta con la direccion re-resuelta */
+        }
+        fcntl(fd, F_SETFL, banderas);
+        espera.tv_sec = 2;
+        espera.tv_usec = 0;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &espera, sizeof(espera));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &espera, sizeof(espera));
+        return fd;
     }
-    rc = connect(fd, (struct sockaddr *)&dir, sizeof(dir));
-    if (rc < 0 && errno == EINPROGRESS) {
-        FD_ZERO(&escritura);
-        FD_SET(fd, &escritura);
-        espera.tv_sec = 0;
-        espera.tv_usec = 500000;
-        rc = select(fd + 1, NULL, &escritura, NULL, &espera);
-        if (rc > 0)
-            getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &tam);
-        else
-            error = ETIMEDOUT;
-    } else {
-        error = (rc == 0) ? 0 : errno;
-    }
-    if (error != 0) {
-        close(fd);
-        return -1;
-    }
-    fcntl(fd, F_SETFL, banderas);
-    espera.tv_sec = 2;
-    espera.tv_usec = 0;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &espera, sizeof(espera));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &espera, sizeof(espera));
-    return fd;
+    return -1;
 }
 
 /* Envia todas las bytes de una linea; devuelve 0 o -1. */
@@ -521,6 +573,11 @@ static void *hilo_heartbeat(void *arg) {
     while (!fin) {
         for (i = 1; i <= NUM_NODOS; i++) {
             if (i == id_local)
+                continue;
+            /* Se re-resuelve en cada ronda: un contenedor que se reinicia puede
+             * cambiar de IP y un par detenido deja de existir en el DNS. */
+            resolver_uno(i, 1);
+            if (!resuelto[i])
                 continue;
             sendto(udp, paquete, strlen(paquete), 0,
                    (struct sockaddr *)&dirs[i], (socklen_t)sizeof(dirs[i]));

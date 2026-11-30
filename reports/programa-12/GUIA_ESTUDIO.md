@@ -152,3 +152,11 @@ Limitación: `docker version` falla con `permission denied while trying to conne
 - **Confundir ID con puerto**: el ID es 1..4 (`NODE_ID`), el puerto es `7100 + ID`. El argumento posicional `2` es el ID, no el puerto; el puerto se controla con `PUERTO_BASE`.
 - **Esperar menos de 6 s el failover**: el timeout es de 6 s, no inmediato. Si se detiene N#1 y se miran los logs al instante, aún no aparece la promoción; hay que esperar >6 s.
 - **No ver ACK**: el ACK lo emite solo el servidor. Si los clientes siguen apuntando al servidor caído o se detecta antes del cambio de servidor, no aparece; verificar que ya se imprimió `ASUMIENDO ROL DE SERVIDOR` o `servidor activo N#2` y que `NODO_HOST=n%d` resuelve correctamente los peers.
+
+### ¿Por qué un nodo no debe morir si no puede resolver a otro?
+
+Porque la tolerancia a fallos significa exactamente eso: **que la caída de un par no pare el sistema**. La primera versión resolvía N#1..N#4 al arrancar y salía con código 1 si fallaba una; en Docker, al detener el contenedor del servidor su nombre desaparece del DNS interno y los otros tres morían también, sin failover. Ahora la resolución es por par (`resolver_uno`), el fallo no es fatal, se avisa una sola vez y se reintenta en cada ronda de heartbeat (lo que además detecta que un contenedor recreado cambió de IP); la conexión TCP reintenta con el nombre re-resuelto.
+
+### ¿Qué significa `no se pudo resolver n1:7101` en los logs?
+
+Que el contenedor `n1` está detenido: su nombre ya no existe en el DNS interno de Docker. No es un error del programa, es la señal de que ese par está caído. Los demás nodos lo marcan como `caido` tras 6 s sin heartbeat y eligen servidor nuevo.

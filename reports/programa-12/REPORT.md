@@ -125,29 +125,41 @@ A continuación se documentan todas las funciones propias y todas las funciones 
 
 - **Papel concreto en el programa:** evita una elección falsa durante el arranque; el servidor inicial es el menor ID, N#1.
 
+#### `resolver_uno()`
+
+- **Línea de inicio:** 163
+
+- **Propósito:** resolver **un** par (N#1..N#4 o una IP) con `getaddrinfo` y guardar su dirección en `dirs[i]`.
+
+- **Parámetros:** int i — índice del par; int silencioso — 1 para no repetir el aviso si ya se informó.
+
+- **Valor de retorno:** int — 0 si se resolvió, -1 si no.
+
+- **Papel concreto en el programa:** es la pieza clave de la tolerancia a fallos: **un par que no se puede resolver no es un error fatal**. El nodo sigue vivo, marca ese par como inalcanzable (`resuelto[i] = 0`), lo avisa **una sola vez** (`avisado[i]`) y lo reintentará en el siguiente ciclo. Si el par vuelve a existir, se avisa que "el par fue resuelto de nuevo".
+
 #### `preparar_direcciones()`
 
-- **Línea de inicio:** 160
+- **Línea de inicio:** 206
 
-- **Propósito:** resolver las direcciones de N#1..N#4 con getaddrinfo.
+- **Propósito:** resolver las direcciones de N#1..N#4 al arrancar, **sin ser fatal**.
 
 - **Parámetros:** const char *plantilla — 'n%d' en Docker o una IP en local.
 
-- **Valor de retorno:** int — 0 si las cuatro resoluciones funcionan, -1 si falla alguna.
+- **Valor de retorno:** int — siempre 0; los pares que no se pudieron resolver se cuentan y se reintentan después.
 
-- **Papel concreto en el programa:** llena dirs[i] con la IP y el puerto PUERTO_BASE + i usados por UDP y por los clientes TCP.
+- **Papel concreto en el programa:** deja el sistema listo para enviar heartbeats. Antes de este cambio, un solo par sin resolver (por ejemplo, el contenedor del servidor detenido) hacía que el nodo terminara con código 1 y entrara en bucle de reinicio: justo elscenario que el programa debe soportar.
 
 #### `conectar_tcp()`
 
 - **Línea de inicio:** 193
 
-- **Propósito:** abrir una conexión TCP no bloqueante con plazo de 500 ms.
+- **Propósito:** abrir una conexión TCP no bloqueante con plazo de 500 ms, **reintentando una vez** con el nombre re-resuelto.
 
 - **Parámetros:** int id — nodo destino.
 
 - **Valor de retorno:** int — descriptor listo para lectura y escritura, o -1 si el nodo no responde.
 
-- **Papel concreto en el programa:** permite que un cliente intente hablar con el servidor caído sin bloquear sus propios hilos.
+- **Papel concreto en el programa:** permite que un cliente intente hablar con el servidor caído sin bloquear sus propios hilos. El segundo intento existe porque, en Docker, un contenedor recreado puede cambiar de IP: re-resolver el nombre (`n1`…`n4`) recupera la dirección nueva.
 
 #### `enviar_texto()`
 
@@ -817,6 +829,24 @@ Ejecuta estos pasos **en este orden** desde `programs/program-12`:
 7. **Cerrar.** `docker compose down` para detener los cuatro contenedores y eliminar la red.
 
 Si no hay daemon Docker disponible, los pasos 2–7 se pueden reproducir con cuatro procesos locales (8.2 y 8.3) usando `NODE_ID=1..4` y `PUERTO_BASE` distinto; el código y el protocolo son idénticos.
+
+### 8.1 Un par que no se puede resolver no debe matar al nodo
+
+La primera versión del programa resolvía los pares al arrancar y **terminaba
+con código 1** si alguno fallaba. En Docker eso rompía el requisito central:
+al detener el contenedor del servidor (`docker compose stop n1`), su nombre
+desaparecía del DNS interno y los otros tres nodos morían también
+(`n2 exited with code 1 (restarting)`), de modo que **no había failover**.
+
+La corrección introduce `resolver_uno()`: la resolución es por par, el fallo no
+es fatal, se avisa una sola vez y **se reintenta en cada ronda de heartbeat**
+(también para detectar que un contenedor recreado cambió de IP). La conexión
+TCP reintenta una vez con el nombre re-resuelto.
+
+Verificado con los cuatro procesos locales: tras `kill` del nodo 1, el nodo 2
+imprime `ASUMIENDO ROL DE SERVIDOR`, recibe mensajes de N#3 y N#4 y reenvía, y
+N#3/N#4 muestran `servidor activo N#2` con sus `ACK`; ninguno de los tres
+procesos termina.
 
 ## 9. Cumplimiento del enunciado
 

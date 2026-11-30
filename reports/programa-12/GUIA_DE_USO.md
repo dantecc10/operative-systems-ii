@@ -176,6 +176,13 @@ Los puertos 7101–7104 están ocupados (¿tienes otro stack corriendo?):
 `PUERTO_BASE=7200` editando el `environment` de los cuatro servicios del
 compose, o levantarlo sin Docker (opción A).
 
+**Sale `no se pudo resolver n1:7101` en los logs**
+Es **normal y no es un error**: el contenedor `n1` está detenido y por eso su
+nombre ya no existe en el DNS interno de Docker. Los demás nodos lo reintentan
+en cada ciclo y siguen funcionando; a los ~6 s lo marcan como caído y eligen
+servidor nuevo. Si lo ves sin haber parado ningún nodo, revisa que los cuatro
+estén en la misma red: `docker network inspect program-12_red_programa12`.
+
 **No aparece `ASUMIENDO ROL DE SERVIDOR`**
 Tarda ~6 s (el umbral de expiración del heartbeat). Espera un poco más, o mira
 el log completo: `docker compose logs n2`.
