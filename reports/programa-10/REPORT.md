@@ -568,6 +568,21 @@ curl http://localhost:8011/docs
 # navegador: http://localhost:3011
 ```
 
+### 11.1 Orden de despliegue numerado (guion para el profesor)
+
+Ejecuta estos pasos **en este orden** desde `programs/program-10`:
+
+1. **Ubicarse y validar la sintaxis.** `cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10` y `docker compose config --quiet`. Debe terminar con código 0 y sin mensajes.
+2. **Construir y levantar.** `docker compose up --build`. Observe en el build `RUN pip install --no-cache-dir -r requirements.txt` (backend) y `RUN npm ci` + `npm run build` (frontend): ahí se empaquetan las dependencias. Al terminar deben aparecer la red, el volumen `cuep_db_data`, `db` como `Healthy` y los contenedores `backend` y `frontend` iniciados.
+3. **Verificar el API.** `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8001/docs` → `200`. Esto confirma que Uvicorn levantó dentro del contenedor con FastAPI instalado en la imagen.
+4. **Verificar el front.** Abrir `http://localhost:3001`: debe cargar la portada del CUEP con el bundle compilado por `next build`. Las peticiones al API apuntan a `http://localhost:8001/api/v1`.
+5. **Ver el orden interno del backend.** `docker compose logs -f backend`: primero las revisiones de Alembic, luego la carga de semillas y al final `Uvicorn running on http://0.0.0.0:8001`.
+6. **Solo si hay conflicto de puertos.** Repetir el paso 2 con `FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434 docker compose up --build` y ajustar las URLs a `8011`/`3011`.
+7. **Comprobar estado.** `docker compose ps` debe mostrar los tres servicios activos.
+8. **Cerrar.** `docker compose down` (el volumen de PostgreSQL se conserva).
+
+Si los puertos 3001/8001/5433 están ocupados, el paso 6 es el único cambio necesario; la lógica de empaquetado no se altera.
+
 ## 12. Prueba de dependencias locales ausentes
 
 Objetivo: verificar empaquetado, no solo funcionamiento.
@@ -737,6 +752,8 @@ Ejemplo de sobrescritura: `FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434 docker co
 - **Base de datos:** PostgreSQL 16 y su volumen `cuep_db_data`.
 
 ### D. Comandos de referencia rápida
+
+Para desplegar en orden, sigue el guion numerado de la sección **11.1**.
 
 ```bash
 cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10

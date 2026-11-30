@@ -804,6 +804,20 @@ docker compose config
 
 El comando devolvió código 0 y mostró los cuatro servicios con `NODE_ID` 1 a 4, `NODO_HOST: n%d`, puertos publicados 7101 a 7104, `restart: unless-stopped`, healthcheck por servicio y la red `red_programa12` con driver `bridge`. La lógica de red y failover se comprobó con los cuatro procesos locales descritos en 8.2 y 8.3, que usan los mismos puertos y el mismo código.
 
+### 8.5 Orden de despliegue numerado y prueba de failover
+
+Ejecuta estos pasos **en este orden** desde `programs/program-12`:
+
+1. **Validar la sintaxis.** `cd programs/program-12` y `docker compose config --quiet`. Debe devolver código 0 con los cuatro servicios (`n1`, `n2`, `n3`, `n4`) en la red `red_programa12`.
+2. **Construir y levantar.** `docker compose up --build -d`. El Dockerfile compila `nodo.c` con `gcc` dentro de la imagen, así que no hace falta compilador en el host. Espera unos segundos a que los cuatro procesos intercambien heartbeats.
+3. **Ver el servidor inicial.** `docker compose logs -f n2` debe mostrar el servidor inicial `N#1` y líneas `N#2: ACK de servidor N#1: HOLA desde N#2`.
+4. **Provocar la caída del servidor.** `docker compose stop n1`. No se detiene el resto de la red.
+5. **Verificar la promoción.** En la misma salida de `n2` aparece `N#1 sin heartbeat por 6 s, marcado como caido` y `ASUMIENDO ROL DE SERVIDOR`.
+6. **Verificar que la comunicación continúa.** `docker compose logs n3 n4` debe mostrar `servidor activo N#2` y `ACK de servidor N#2` en los mensajes posteriores.
+7. **Cerrar.** `docker compose down` para detener los cuatro contenedores y eliminar la red.
+
+Si no hay daemon Docker disponible, los pasos 2–7 se pueden reproducir con cuatro procesos locales (8.2 y 8.3) usando `NODE_ID=1..4` y `PUERTO_BASE` distinto; el código y el protocolo son idénticos.
+
 ## 9. Cumplimiento del enunciado
 
 | Requisito del audio | Estado | Evidencia |
@@ -835,6 +849,8 @@ El comando devolvió código 0 y mostró los cuatro servicios con `NODE_ID` 1 a 
 La red de cuatro nodos cumple el objetivo: el servidor inicial recibe, confirma y reenvía mensajes; al detenerse N#1, los tres clientes detectan la ausencia de heartbeats, expiran su entrada y N#2 asume automáticamente el rol con la frase exigida. La prueba local con cuatro procesos en `127.0.0.1` verificó el protocolo y el failover completo. Docker Compose quedó validado sintácticamente con `docker compose config`; la imposibilidad de levantar los contenedores se debió únicamente al permiso denegado sobre el daemon en este entorno, y quedó registrada de forma explícita.
 
 ## 12. Anexo A - comandos y comprobaciones
+
+Para desplegar y provocar el failover en orden, sigue el guion de la sección **8.5**.
 
 ```bash
 cd programs/program-12
