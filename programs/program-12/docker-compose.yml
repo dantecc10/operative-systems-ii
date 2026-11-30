@@ -1,0 +1,84 @@
+# Programa 12 - cuatro nodos en una red bridge interna.
+# Servidor electo: menor ID vivo (n1 al arrancar). Si n1 se detiene, n2 asume.
+# Validar sin daemon con: docker compose config
+
+services:
+  n1:
+    build: .
+    image: programa12-nodo:latest
+    container_name: n1
+    environment:
+      NODE_ID: "1"
+      PUERTO_BASE: "7100"
+      NODO_HOST: "n%d"
+    ports:
+      - "7101:7101"
+    networks:
+      - red_programa12
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/7101'"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  n2:
+    build: .
+    image: programa12-nodo:latest
+    container_name: n2
+    environment:
+      NODE_ID: "2"
+      PUERTO_BASE: "7100"
+      NODO_HOST: "n%d"
+    ports:
+      - "7102:7102"
+    networks:
+      - red_programa12
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/7102'"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  n3:
+    build: .
+    image: programa12-nodo:latest
+    container_name: n3
+    environment:
+      NODE_ID: "3"
+      PUERTO_BASE: "7100"
+      NODO_HOST: "n%d"
+    ports:
+      - "7103:7103"
+    networks:
+      - red_programa12
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/7103'"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  n4:
+    build: .
+    image: programa12-nodo:latest
+    container_name: n4
+    environment:
+      NODE_ID: "4"
+      PUERTO_BASE: "7100"
+      NODO_HOST: "n%d"
+    ports:
+      - "7104:7104"
+    networks:
+      - red_programa12
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/7104'"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+networks:
+  red_programa12:
+    driver: bridge
