@@ -220,6 +220,10 @@ Con `scripts/stack.sh`, un comando por acción: `up` (construye, levanta y esper
 
 Cuatro cosas: (1) un `healthcheck` real por servicio, así Compose sabe si la API **responde** y no solo si el proceso existe; (2) `frontend.depends_on: backend: condition: service_healthy`, de modo que la web solo levanta cuando la API ya está sana; (3) `init: true`, que pone `tini` como PID 1 para que Uvicorn y Next reciban `SIGTERM` y cierren limpio, más `stop_grace_period` para el margen de cierre; (4) `restart: unless-stopped`, para que un contenedor caído se levante solo. Y `stack.sh up` verifica la API con `curl` al final: si no responde, muestra los logs del backend en la misma consola.
 
+### ¿Por qué `ModuleNotFoundError: No module named 'app'` dentro del contenedor?
+
+Porque los **scripts de consola no añaden el directorio de trabajo al `sys.path`**. `uvicorn` y `alembic` son entry points que `pip` instala en `/usr/local/bin`, así que `sys.path[0]` es ese directorio, no `/app` (donde se copió el código). En el host sí funcionaba porque se ejecutaba desde la raíz del proyecto. Se comprueba así: `cd /tmp && /ruta/al/backend/.venv/bin/uvicorn app.main:app` falla, y desde la raíz del backend funciona. La solución es `ENV PYTHONPATH=/app` en la imagen (más `--app-dir /app` en la invocación de Uvicorn).
+
 ### Consecuencia de activar las credenciales reales
 
 SMTP y TextBee quedan operativos: los correos y SMS que dispare la aplicación desde el contenedor son reales y llegan a destinatarios reales. El script lo advierte pero no pide confirmación. La restauración además usa `--clean`, por lo que la base local se convierte en una réplica de la de desarrollo y pierde los datos demo anteriores. Para volver al modo demo: `docker compose down` y levantar sin el override.

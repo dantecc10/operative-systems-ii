@@ -43,11 +43,11 @@ EXPLICACIONES = r"""
 
 **`COPY alembic.ini alembic app seeds scripts ./`** (backend.Dockerfile) — Copia el código de la aplicación: configuración e historial de migraciones, modelos/routers/schemas/services, semillas con sus plantillas JSON y utilidades de mantenimiento. Se enumeran rutas explícitas en lugar de `COPY . .` para no introducir en la imagen el `.env` con secretos reales ni el `.venv` local. Lo que sí entra es lo que las librerías instaladas ejecutarán.
 
-**`ENV PYTHONDONTWRITEBYTECODE=1 \` / `    PYTHONUNBUFFERED=1`** (backend.Dockerfile) — Desactiva la escritura de archivos `.pyc` y desbufferea stdout/stderr. Así los logs de Uvicorn, Alembic y las semillas aparecen directamente en `docker compose logs` sin quedar retenidos.
+**`ENV PYTHONDONTWRITEBYTECODE=1` / `PYTHONUNBUFFERED=1` / `PYTHONPATH=/app`** (backend.Dockerfile) — Desactiva la escritura de archivos `.pyc` y desbufferea stdout/stderr, para que los logs de Uvicorn, Alembic y las semillas aparezcan directamente en `docker compose logs` sin quedar retenidos. **`PYTHONPATH=/app` es imprescindible**: los scripts de consola (`uvicorn`, `alembic`) no añaden el directorio de trabajo al `sys.path`, así que sin esta variable el paquete `app` quedaría como `ModuleNotFoundError: No module named 'app'`.
 
 **`EXPOSE 2013`** (backend.Dockerfile) — Documenta que el proceso escucha en el puerto 2013 dentro de la red de contenedores. No publica nada por sí solo: el mapeo real lo hace `ports` en Compose.
 
-**`CMD`** (backend.Dockerfile) — Proceso principal del contenedor. Encadena en orden las migraciones, la carga idempotente de semillas y el servidor ASGI, pero con `;` en lugar de `&&` y con marcas `[boot]`: el log dice en qué paso va y **un fallo en Alembic o en las semillas ya no tumba la API**, porque solo `uvicorn` debe seguir vivo. El `exec` final reemplaza el shell por Uvicorn para que reciba las señales de forma directa. Todas las herramientas invocadas ya están en la imagen.
+**`CMD`** (backend.Dockerfile) — Proceso principal del contenedor. Encadena en orden las migraciones, la carga idempotente de semillas y el servidor ASGI, pero con `;` en lugar de `&&` y con marcas `[boot]`: el log dice en qué paso va y **un fallo en Alembic o en las semillas ya no tumba la API**, porque solo `uvicorn` debe seguir vivo. Empieza imprimiendo `cwd` y si existe `/app/app`, lo que permite diagnosticar un fallo de importación sin herramientas. El `exec` final reemplaza el shell por Uvicorn para que reciba las señales de forma directa, y `--app-dir /app` refuerza el `PYTHONPATH`.
 
 **`FROM node:20-alpine`** (frontend.Dockerfile) — imagen base con Node.js 20, npm y la distribución Alpine. Aporta el entorno de ejecución JavaScript y las herramientas de compilación de Next.js.
 

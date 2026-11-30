@@ -264,7 +264,7 @@ real a `docker compose logs backend`.
 Documenta el puerto interno del proceso Uvicorn. No lo publica en el host:
 eso lo hace `ports:` en Compose.
 
-### 6.8 `CMD ["sh", "-c", "echo [boot] python=…; alembic upgrade head; …; exec uvicorn app.main:app --host 0.0.0.0 --port 2013"]`
+### 6.8 `CMD ["sh", "-c", "echo [boot] cwd=…; alembic upgrade head; …; exec uvicorn app.main:app --app-dir /app --host 0.0.0.0 --port 2013"]`
 
 Es el proceso principal del contenedor. El encadenamiento con `&&` impone el
 orden canónico del proyecto: primero migrar, después sembrar la base
@@ -814,7 +814,42 @@ Verificación realizada aquí: `bash -n`, descarga real del SQL (27 MB) y
 `docker compose config --quiet` con el override. No se levantó el stack porque
 el daemon Docker no es accesible en este equipo.
 
-### 17.1 El fallo real: contraseña de la base y API caída
+### 17.1 El fallo real: `ModuleNotFoundError: No module named 'app'`
+
+Con el compose ya blindado (healthchecks, `init`, dependencias), el contenedor del
+backend seguía en bucle de reinicio con **exit 255**. El log fue claro:
+
+```text
+ModuleNotFoundError: No module named 'app'
+```
+
+La causa es un detalle de Python que conviene explicar bien: **los scripts de
+consola no añaden el directorio de trabajo al `sys.path`**. `uvicorn` y
+`alembic` son entry points instalados por `pip` en `/usr/local/bin`, así que
+`sys.path[0]` es ese directorio y **no** `/app`, que es donde se copió el
+código. En el host funcionaba porque se ejecutaba desde la raíz del proyecto
+(directorio actual en el `sys.path`); dentro del contenedor no.
+
+Comprobación local que lo demuestra:
+
+```bash
+cd /tmp && /ruta/al/backend/.venv/bin/uvicorn app.main:app   # ModuleNotFoundError
+cd /ruta/al/backend && /ruta/al/backend/.venv/bin/uvicorn app.main:app   # funciona
+```
+
+La corrección son dos medidasbelt-and-braces en el `backend.Dockerfile`:
+
+1. `ENV PYTHONPATH=/app`: el paquete `app` (y `alembic/env.py`, que importa
+   `app.core.config`) son importables desde cualquier directorio.
+2. `uvicorn … --app-dir /app`: la opción que el propio Uvicorn documenta para
+   "buscar la app en el directorio indicado añadiéndolo al PYTHONPATH".
+
+Además, el `CMD` se hizo **resiliente y con traza**: los pasos van con `;` en
+lugar de `&&` y se imprime `[boot] cwd=…`, `[boot] app=…`, `[boot] alembic=0` y
+`[boot] seeds=0`. Así, un fallo en migraciones o semillas ya **no tumba la
+API** y el log dice en qué punto se rompe.
+
+### 17.2 La contraseña de la base y la API caída
 
 En la primera ejecución completa del script, el frontend se renderizó en
 `2014` pero la API no escuchaba en `2013`. La causa no era el empaquetado
@@ -851,7 +886,7 @@ La corrección aplicada al script:
 Con esto, la API levanta con los datos reales y, si en algún momento las
 semillas chocan, el backend sigue sirviendo.
 
-### 17.2 Ajustes derivados de la ejecución real
+### 17.3 Ajustes derivados de la ejecución real
 
 Al ejecutar el stack en un equipo con el daemon restringido aparecieron tres
 incidencias que el script y la documentación ya contemplan:
@@ -879,7 +914,7 @@ piden Node 22 (`@slidev/cli`, `mermaid`, `pdfjs-dist`) y reintentos de
 descarga de fuentes de Google Fonts. Son advertencias, no errores: el build
 terminó con `✓ Compiled successfully` y generó las 58 páginas estáticas.
 
-### 17.3 Vía de escape: backend en el host
+### 17.4 Vía de escape: backend en el host
 
 Con el front ya servido en `2014` y el contenedor `backend` sin levantar, la
 página de sedes mostraba *"No pudimos cargar las sedes"*. Se comprobó que esa
@@ -904,7 +939,7 @@ Esto aísla el problema: la aplicación, la configuración y los datos son
 correctos; lo que falla es el arranque del contenedor `backend`, cuyo log hay
 que revisar con `sudo docker compose logs backend`.
 
-### 17.4 Blindaje del arranque y la detención
+### 17.5 Blindaje del arranque y la detención
 
 Para la presentación en clase, el stack tiene que encenderse y apagarse sin
 sorpresas. Se aplicaron medidas en tres niveles.
@@ -1151,6 +1186,18 @@ El contenedor se creó con una versión anterior del `docker-compose.yml` (sin e
 
 ```bash
 sudo docker compose up -d --force-recreate --build
+```
+
+### `ModuleNotFoundError: No module named 'app'`
+
+Los scripts de consola (`uvicorn`, `alembic`) **no** añaden el directorio de
+trabajo al `sys.path`, así que el paquete `app` no se encuentra dentro del
+contenedor. Se resuelve con `ENV PYTHONPATH=/app` en el `backend.Dockerfile`
+(ya aplicado) y con `--app-dir /app` al invocar Uvicorn. Si lo ves, es que la
+imagen se construyó con un Dockerfile anterior:
+
+```bash
+sudo docker compose up -d --build --force-recreate backend
 ```
 
 ### `permission denied while trying to connect to the docker API`

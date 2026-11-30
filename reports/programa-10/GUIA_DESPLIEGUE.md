@@ -206,6 +206,18 @@ El contenedor se creó con una versión anterior del `docker-compose.yml` (sin e
 sudo docker compose up -d --force-recreate --build
 ```
 
+### `ModuleNotFoundError: No module named 'app'`
+
+Los scripts de consola (`uvicorn`, `alembic`) **no** añaden el directorio de
+trabajo al `sys.path`, así que el paquete `app` no se encuentra dentro del
+contenedor. Se resuelve con `ENV PYTHONPATH=/app` en el `backend.Dockerfile`
+(ya aplicado) y con `--app-dir /app` al invocar Uvicorn. Si lo ves, es que la
+imagen se construyó con un Dockerfile anterior:
+
+```bash
+sudo docker compose up -d --build --force-recreate backend
+```
+
 ### `permission denied while trying to connect to the docker API`
 
 El daemon requiere privilegios:

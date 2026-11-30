@@ -9,7 +9,7 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
 
 ## 1. Código completo
 
-### backend.Dockerfile (52 líneas)
+### backend.Dockerfile (56 líneas)
 
 ```text
    1 | # ---------------------------------------------------------------------------
@@ -55,15 +55,19 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   41 | 
   42 | # Sin .pyc y con salida sin buffering: logs directos a stdout del contenedor.
   43 | ENV PYTHONDONTWRITEBYTECODE=1 \
-  44 |     PYTHONUNBUFFERED=1
-  45 | 
-  46 | EXPOSE 2013
-  47 | 
-  48 | # Arranque resiliente y con traza:
-  49 | #  - el log dice en que paso se va (asi se diagnostica sin herramientas);
-  50 | #  - un fallo en migraciones o semillas NO tumba la API: los pasos van con ';'
-  51 | #    y solo uvicorn debe seguir vivo.
-  52 | CMD ["sh", "-c", "echo [boot] python=$(command -v python); echo [boot] db=$(echo $DATABASE_URL | cut -d@ -f2); alembic upgrade head; echo [boot] alembic=$?; python seeds/load.py; echo [boot] seeds=$?; exec uvicorn app.main:app --host 0.0.0.0 --port 2013"]
+  44 |     PYTHONUNBUFFERED=1 \
+  45 |     PYTHONPATH=/app
+  46 | 
+  47 | EXPOSE 2013
+  48 | 
+  49 | # Arranque resiliente y con traza:
+  50 | #  - el log dice en que paso se va (asi se diagnostica sin herramientas);
+  51 | #  - un fallo en migraciones o semillas NO tumba la API: los pasos van con ';'
+  52 | #    y solo uvicorn debe seguir vivo.
+  53 | # PYTHONPATH=/app es imprescindible: los scripts de consola (uvicorn, alembic)
+  54 | # NO anaden el directorio de trabajo al sys.path, asi que sin el paquete 'app'
+  55 | # quedaria ModuleNotFoundError. --app-dir /app lo refuerza.
+  56 | CMD ["sh", "-c", "echo [boot] cwd=$(pwd); echo [boot] app=$(ls -d /app/app 2>/dev/null || echo FALTA); echo [boot] python=$(command -v python); echo [boot] db=$(echo $DATABASE_URL | cut -d@ -f2); alembic upgrade head; echo [boot] alembic=$?; python seeds/load.py; echo [boot] seeds=$?; exec uvicorn app.main:app --app-dir /app --host 0.0.0.0 --port 2013"]
 ```
 
 ### frontend.Dockerfile (33 líneas)
@@ -685,11 +689,11 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
 
 **`COPY alembic.ini alembic app seeds scripts ./`** (backend.Dockerfile) — Copia el código de la aplicación: configuración e historial de migraciones, modelos/routers/schemas/services, semillas con sus plantillas JSON y utilidades de mantenimiento. Se enumeran rutas explícitas en lugar de `COPY . .` para no introducir en la imagen el `.env` con secretos reales ni el `.venv` local. Lo que sí entra es lo que las librerías instaladas ejecutarán.
 
-**`ENV PYTHONDONTWRITEBYTECODE=1 \` / `    PYTHONUNBUFFERED=1`** (backend.Dockerfile) — Desactiva la escritura de archivos `.pyc` y desbufferea stdout/stderr. Así los logs de Uvicorn, Alembic y las semillas aparecen directamente en `docker compose logs` sin quedar retenidos.
+**`ENV PYTHONDONTWRITEBYTECODE=1` / `PYTHONUNBUFFERED=1` / `PYTHONPATH=/app`** (backend.Dockerfile) — Desactiva la escritura de archivos `.pyc` y desbufferea stdout/stderr, para que los logs de Uvicorn, Alembic y las semillas aparezcan directamente en `docker compose logs` sin quedar retenidos. **`PYTHONPATH=/app` es imprescindible**: los scripts de consola (`uvicorn`, `alembic`) no añaden el directorio de trabajo al `sys.path`, así que sin esta variable el paquete `app` quedaría como `ModuleNotFoundError: No module named 'app'`.
 
 **`EXPOSE 2013`** (backend.Dockerfile) — Documenta que el proceso escucha en el puerto 2013 dentro de la red de contenedores. No publica nada por sí solo: el mapeo real lo hace `ports` en Compose.
 
-**`CMD`** (backend.Dockerfile) — Proceso principal del contenedor. Encadena en orden las migraciones, la carga idempotente de semillas y el servidor ASGI, pero con `;` en lugar de `&&` y con marcas `[boot]`: el log dice en qué paso va y **un fallo en Alembic o en las semillas ya no tumba la API**, porque solo `uvicorn` debe seguir vivo. El `exec` final reemplaza el shell por Uvicorn para que reciba las señales de forma directa. Todas las herramientas invocadas ya están en la imagen.
+**`CMD`** (backend.Dockerfile) — Proceso principal del contenedor. Encadena en orden las migraciones, la carga idempotente de semillas y el servidor ASGI, pero con `;` en lugar de `&&` y con marcas `[boot]`: el log dice en qué paso va y **un fallo en Alembic o en las semillas ya no tumba la API**, porque solo `uvicorn` debe seguir vivo. Empieza imprimiendo `cwd` y si existe `/app/app`, lo que permite diagnosticar un fallo de importación sin herramientas. El `exec` final reemplaza el shell por Uvicorn para que reciba las señales de forma directa, y `--app-dir /app` refuerza el `PYTHONPATH`.
 
 **`FROM node:20-alpine`** (frontend.Dockerfile) — imagen base con Node.js 20, npm y la distribución Alpine. Aporta el entorno de ejecución JavaScript y las herramientas de compilación de Next.js.
 

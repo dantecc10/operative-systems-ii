@@ -41,7 +41,8 @@ COPY alembic.ini alembic app seeds scripts ./
 
 # Sin .pyc y con salida sin buffering: logs directos a stdout del contenedor.
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
 
 EXPOSE 2013
 
@@ -49,4 +50,7 @@ EXPOSE 2013
 #  - el log dice en que paso se va (asi se diagnostica sin herramientas);
 #  - un fallo en migraciones o semillas NO tumba la API: los pasos van con ';'
 #    y solo uvicorn debe seguir vivo.
-CMD ["sh", "-c", "echo [boot] python=$(command -v python); echo [boot] db=$(echo $DATABASE_URL | cut -d@ -f2); alembic upgrade head; echo [boot] alembic=$?; python seeds/load.py; echo [boot] seeds=$?; exec uvicorn app.main:app --host 0.0.0.0 --port 2013"]
+# PYTHONPATH=/app es imprescindible: los scripts de consola (uvicorn, alembic)
+# NO anaden el directorio de trabajo al sys.path, asi que sin el paquete 'app'
+# quedaria ModuleNotFoundError. --app-dir /app lo refuerza.
+CMD ["sh", "-c", "echo [boot] cwd=$(pwd); echo [boot] app=$(ls -d /app/app 2>/dev/null || echo FALTA); echo [boot] python=$(command -v python); echo [boot] db=$(echo $DATABASE_URL | cut -d@ -f2); alembic upgrade head; echo [boot] alembic=$?; python seeds/load.py; echo [boot] seeds=$?; exec uvicorn app.main:app --app-dir /app --host 0.0.0.0 --port 2013"]
