@@ -163,6 +163,30 @@ do_up() {
     log "Levantando el stack con el entorno importado ..."
     compose_import up --build -d
     log "Backend: http://localhost:${BACK_PORT:-2013}/docs | Frontend: http://localhost:${FRONT_PORT:-2014}"
+    verificar_api
+}
+
+# Comprueba que la API responda y, si no, muestra el estado y los logs del
+# contenedor para no tener que revisar la consola a mano.
+verificar_api() {
+    local url="http://localhost:${BACK_PORT:-2013}/openapi.json"
+    local i codigo
+
+    log "Comprobando la API en $url ..."
+    for i in $(seq 1 20); do
+        codigo="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$url" 2>/dev/null || echo 000)"
+        if [[ "$codigo" == "200" ]]; then
+            log "API lista (HTTP $codigo)"
+            return 0
+        fi
+        sleep 1
+    done
+
+    log "La API no responde (ultimo codigo: $codigo). Estado de los servicios:"
+    compose_import ps -a || true
+    log "Ultimas lineas del log del backend:"
+    compose_import logs --tail 30 backend || true
+    return 1
 }
 
 do_status() {

@@ -175,7 +175,7 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   65 |   cuep_db_data:
 ```
 
-### scripts/importar-dev.sh (189 líneas)
+### scripts/importar-dev.sh (213 líneas)
 
 ```bash
    1 | #!/usr/bin/env bash
@@ -343,30 +343,54 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
  163 |     log "Levantando el stack con el entorno importado ..."
  164 |     compose_import up --build -d
  165 |     log "Backend: http://localhost:${BACK_PORT:-2013}/docs | Frontend: http://localhost:${FRONT_PORT:-2014}"
- 166 | }
- 167 | 
- 168 | do_status() {
- 169 |     exportar_password
- 170 |     log "Servicios del stack importado:"
- 171 |     compose_import ps || true
- 172 | }
- 173 | 
- 174 | do_all() {
- 175 |     do_dump
- 176 |     do_env
- 177 |     do_restore
- 178 |     do_up
- 179 | }
- 180 | 
- 181 | case "${1:-all}" in
- 182 |     dump)    do_dump ;;
- 183 |     env)     do_env ;;
- 184 |     restore) do_restore ;;
- 185 |     up)      do_up ;;
- 186 |     status)  do_status ;;
- 187 |     all)     do_all ;;
- 188 |     *)       die "Uso: $0 [dump|env|restore|up|status|all]" ;;
- 189 | esac
+ 166 |     verificar_api
+ 167 | }
+ 168 | 
+ 169 | # Comprueba que la API responda y, si no, muestra el estado y los logs del
+ 170 | # contenedor para no tener que revisar la consola a mano.
+ 171 | verificar_api() {
+ 172 |     local url="http://localhost:${BACK_PORT:-2013}/openapi.json"
+ 173 |     local i codigo
+ 174 | 
+ 175 |     log "Comprobando la API en $url ..."
+ 176 |     for i in $(seq 1 20); do
+ 177 |         codigo="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$url" 2>/dev/null || echo 000)"
+ 178 |         if [[ "$codigo" == "200" ]]; then
+ 179 |             log "API lista (HTTP $codigo)"
+ 180 |             return 0
+ 181 |         fi
+ 182 |         sleep 1
+ 183 |     done
+ 184 | 
+ 185 |     log "La API no responde (ultimo codigo: $codigo). Estado de los servicios:"
+ 186 |     compose_import ps -a || true
+ 187 |     log "Ultimas lineas del log del backend:"
+ 188 |     compose_import logs --tail 30 backend || true
+ 189 |     return 1
+ 190 | }
+ 191 | 
+ 192 | do_status() {
+ 193 |     exportar_password
+ 194 |     log "Servicios del stack importado:"
+ 195 |     compose_import ps || true
+ 196 | }
+ 197 | 
+ 198 | do_all() {
+ 199 |     do_dump
+ 200 |     do_env
+ 201 |     do_restore
+ 202 |     do_up
+ 203 | }
+ 204 | 
+ 205 | case "${1:-all}" in
+ 206 |     dump)    do_dump ;;
+ 207 |     env)     do_env ;;
+ 208 |     restore) do_restore ;;
+ 209 |     up)      do_up ;;
+ 210 |     status)  do_status ;;
+ 211 |     all)     do_all ;;
+ 212 |     *)       die "Uso: $0 [dump|env|restore|up|status|all]" ;;
+ 213 | esac
 ```
 
 ## 2. Instrucciones y claves explicadas
