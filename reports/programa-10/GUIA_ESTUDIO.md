@@ -212,6 +212,14 @@ Porque esa llamada la hace el **navegador**: `src/app/sedes/page.tsx` es un comp
 
 `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/api/v1/sedes` devuelve `000` si la API está caída y `200` si responde. Como la app, la base importada y Alembic están verificados, existe `scripts/backend-host.sh`: ejecuta la API de CUEP en el host (venv del proyecto + `.env` importado + base real en `127.0.0.1:5434`) en el puerto 2013, y el navegador del front en 2014 ya carga las sedes. Para volver al modo Docker hay que detener ese proceso primero, porque ocupa el puerto 2013.
 
+### ¿Cómo enciendo y apago los contenedores en la clase?
+
+Con `scripts/stack.sh`, un comando por acción: `up` (construye, levanta y espera a que backend y frontend estén `healthy`), `stop` (apaga conservando datos), `start` (enciende sin reconstruir, es instantáneo), `restart`, `down` (elimina contenedores y red pero conserva la base), `status` (tabla + comprobación de la API) y `reset` (borra también el volumen). `check` hace el preflight de daemon y puertos antes de empezar.
+
+### ¿Qué garantiza el "blindaje" del compose?
+
+Cuatro cosas: (1) un `healthcheck` real por servicio, así Compose sabe si la API **responde** y no solo si el proceso existe; (2) `frontend.depends_on: backend: condition: service_healthy`, de modo que la web solo levanta cuando la API ya está sana; (3) `init: true`, que pone `tini` como PID 1 para que Uvicorn y Next reciban `SIGTERM` y cierren limpio, más `stop_grace_period` para el margen de cierre; (4) `restart: unless-stopped`, para que un contenedor caído se levante solo. Y `stack.sh up` verifica la API con `curl` al final: si no responde, muestra los logs del backend en la misma consola.
+
 ### Consecuencia de activar las credenciales reales
 
 SMTP y TextBee quedan operativos: los correos y SMS que dispare la aplicación desde el contenedor son reales y llegan a destinatarios reales. El script lo advierte pero no pide confirmación. La restauración además usa `--clean`, por lo que la base local se convierte en una réplica de la de desarrollo y pierde los datos demo anteriores. Para volver al modo demo: `docker compose down` y levantar sin el override.

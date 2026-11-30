@@ -252,6 +252,41 @@ cd programs/program-10
 - Para volver al modo demo, basta con no usar el override:
   `docker compose down && docker compose up --build`.
 
+## Encender y apagar el stack en la clase
+
+`scripts/stack.sh` centraliza el ciclo de vida completo para que en la
+presentación sea una sola orden:
+
+```bash
+cd programs/program-10
+
+./scripts/stack.sh check     # preflight: daemon, puertos y si hay datos reales
+./scripts/stack.sh up        # construye, levanta y ESPERA a que esté sano
+./scripts/stack.sh status    # tabla de estado + comprobación de la API
+./scripts/stack.sh stop      # apaga (conserva contenedores y datos)
+./scripts/stack.sh start     # enciende sin reconstruir (rápido)
+./scripts/stack.sh restart   # stop + start
+./scripts/stack.sh down      # elimina contenedores y red (la base se conserva)
+./scripts/stack.sh logs backend
+./scripts/stack.sh reset     # borra la base, reconstruye y deja el stack limpio
+```
+
+Blindaje aplicado en `docker-compose.yml`:
+
+| Medida | Para qué sirve |
+|---|---|
+| `healthcheck` del backend (`/openapi.json`) | Compose sabe si la API responde de verdad, no solo si el proceso existe |
+| `healthcheck` del frontend (Node `fetch`) | Idéntico para la web |
+| `frontend.depends_on: backend: condition: service_healthy` | La web **solo** arranca cuando la API ya está sana: arranque determinista |
+| `init: true` | `tini` como PID 1: Uvicorn y Next reciben `SIGTERM` y cierran limpio |
+| `stop_grace_period: 20s` (30s en `db`) | Tiempo de gracia para que las conexiones cierren sin cortes |
+| `restart: unless-stopped` | Si un contenedor se cae, vuelve solo |
+| `stack.sh up` espera `healthy` | Si algo falla, el script te imprime los logs en vez de dejarte esperando |
+
+Además `stack.sh up` comprueba la API con `curl` al terminar y, si el backend no
+llega a `healthy`, muestra `docker compose logs --tail 30 backend` para que el
+diagnóstico salga en la misma consola.
+
 ## Levantar solo el backend en el host (si el contenedor no arranca)
 
 Si el contenedor `backend` no levanta pero el front ya está sirviendo en

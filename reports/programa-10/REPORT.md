@@ -902,6 +902,43 @@ Esto aísla el problema: la aplicación, la configuración y los datos son
 correctos; lo que falla es el arranque del contenedor `backend`, cuyo log hay
 que revisar con `sudo docker compose logs backend`.
 
+### 17.4 Blindaje del arranque y la detención
+
+Para la presentación en clase, el stack tiene que encenderse y apagarse sin
+sorpresas. Se aplicaron medidas en tres niveles.
+
+**1. `docker-compose.yml` — el orquestador queda determinista**
+
+| Medida | Efecto |
+|---|---|
+| `healthcheck` del backend sobre `/openapi.json` | Compose distingue "proceso vivo" de "API respondiendo" |
+| `healthcheck` del frontend con `fetch` de Node | Igual para la web, sin `curl` (la imagen es Alpine) |
+| `frontend.depends_on: backend: condition: service_healthy` | La web no arranca hasta que la API está sana |
+| `init: true` | `tini` como PID 1: Uvicorn y Next capturan `SIGTERM` y cierran limpio |
+| `stop_grace_period` (20 s; 30 s en `db`) | Margen para cerrar conexiones sin cortar peticiones |
+| `restart: unless-stopped` | Un contenedor caído se recovers solo |
+
+**2. `scripts/stack.sh` — una sola orden por acción**
+
+`check`, `up`, `stop`, `start`, `restart`, `down`, `status`, `logs`, `reset`.
+`up` construye, levanta, **espera a que backend y frontend estén `healthy`** y
+comprueba la API con `curl`; si algo falla, imprime `logs --tail 30 backend`
+en la misma consola. `check` hace el preflight: daemon accesible (con `sudo -E`
+automático si hace falta), puertos 2013/2014/5434 libres u ocupados, y si el
+override de datos reales está activo. `stop`/`start` conservan contenedores y
+base para reencender en segundos; `down` elimina contenedores y red pero
+conserva el volumen `cuep_db_data`; `reset` borra también el volumen.
+
+**3. Estado real y verificado**
+
+En este equipo se comprobó que la base importada responde (`49` tablas,
+`15` usuarios), que Alembic marca `f7a8b9c0d1e2 (head)` y que la API con el
+`.env` real devuelve `200` en `/api/v1/sedes` con la cabecera
+`access-control-allow-origin: http://localhost:2014`. El punto pendiente es
+únicamente el arranque del **contenedor** `backend`, cuyo log sigue sin
+poder leerse desde este entorno sin privilegios de `sudo`; por eso se añadió
+`scripts/backend-host.sh` como vía de escape documentada.
+
 ## 18. Bitácora
 
 | Fecha | Acción | Resultado |

@@ -17,6 +17,7 @@ ARCHIVOS = [
     ("frontend.Dockerfile", "text"),
     ("docker-compose.yml", "text"),
     ("scripts/importar-dev.sh", "bash"),
+    ("scripts/stack.sh", "bash"),
     ("scripts/backend-host.sh", "bash"),
 ]
 

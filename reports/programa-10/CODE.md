@@ -105,7 +105,7 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   33 | CMD ["npm", "run", "start", "--", "-p", "2014"]
 ```
 
-### docker-compose.yml (65 líneas)
+### docker-compose.yml (92 líneas)
 
 ```text
    1 | # ---------------------------------------------------------------------------
@@ -134,45 +134,72 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   24 |       timeout: 5s
   25 |       retries: 12
   26 |       start_period: 10s
-  27 | 
-  28 |   backend:
-  29 |     build:
-  30 |       context: /media/darkseid/DATA/Repos/cuep/backend
-  31 |       dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/backend.Dockerfile
-  32 |     # Sólo valores DEMO del propio .env.example del proyecto; sin secretos reales.
-  33 |     env_file:
-  34 |       - /media/darkseid/DATA/Repos/cuep/backend/.env.example
-  35 |     environment:
-  36 |       ENVIRONMENT: development
-  37 |       # `environment` gana a `env_file`: apunta al servicio db, no a localhost.
-  38 |       DATABASE_URL: postgresql+asyncpg://cuep:${DB_PASSWORD:-cuep_demo_password}@db:5432/cuep
-  39 |       PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-2014}
-  40 |       CORS_ORIGINS: '["http://localhost:${FRONT_PORT:-2014}"]'
-  41 |       CUEP_API_URL: http://localhost:${BACK_PORT:-2013}
-  42 |       EMAIL_DEV_MODE: "true"
-  43 |       JWT_SECRET: demo-jwt-secret-cambiar-en-produccion-1234567890
-  44 |       WORKER_API_KEY: demo-worker-key-cambiar-en-produccion
-  45 |     ports:
-  46 |       - "${BACK_PORT:-2013}:2013"
-  47 |     depends_on:
-  48 |       db:
-  49 |         condition: service_healthy
-  50 |     restart: unless-stopped
-  51 | 
-  52 |   frontend:
-  53 |     build:
-  54 |       context: /media/darkseid/DATA/Repos/cuep/frontend
-  55 |       dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/frontend.Dockerfile
-  56 |       args:
-  57 |         API_URL: http://localhost:${BACK_PORT:-2013}/api/v1
-  58 |     ports:
-  59 |       - "${FRONT_PORT:-2014}:2014"
-  60 |     depends_on:
-  61 |       - backend
-  62 |     restart: unless-stopped
-  63 | 
-  64 | volumes:
-  65 |   cuep_db_data:
+  27 |     stop_grace_period: 30s
+  28 | 
+  29 |   backend:
+  30 |     build:
+  31 |       context: /media/darkseid/DATA/Repos/cuep/backend
+  32 |       dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/backend.Dockerfile
+  33 |     # Sólo valores DEMO del propio .env.example del proyecto; sin secretos reales.
+  34 |     env_file:
+  35 |       - /media/darkseid/DATA/Repos/cuep/backend/.env.example
+  36 |     environment:
+  37 |       ENVIRONMENT: development
+  38 |       # `environment` gana a `env_file`: apunta al servicio db, no a localhost.
+  39 |       DATABASE_URL: postgresql+asyncpg://cuep:${DB_PASSWORD:-cuep_demo_password}@db:5432/cuep
+  40 |       PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-2014}
+  41 |       CORS_ORIGINS: '["http://localhost:${FRONT_PORT:-2014}"]'
+  42 |       CUEP_API_URL: http://localhost:${BACK_PORT:-2013}
+  43 |       EMAIL_DEV_MODE: "true"
+  44 |       JWT_SECRET: demo-jwt-secret-cambiar-en-produccion-1234567890
+  45 |       WORKER_API_KEY: demo-worker-key-cambiar-en-produccion
+  46 |     ports:
+  47 |       - "${BACK_PORT:-2013}:2013"
+  48 |     depends_on:
+  49 |       db:
+  50 |         condition: service_healthy
+  51 |     # tini como PID 1: Uvicorn recibe el SIGTERM y cierra limpio.
+  52 |     init: true
+  53 |     stop_grace_period: 20s
+  54 |     healthcheck:
+  55 |       test:
+  56 |         - CMD-SHELL
+  57 |         - >-
+  58 |           python -c "import urllib.request,sys;
+  59 |           sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:2013/openapi.json',timeout=4).status==200 else 1)"
+  60 |       interval: 10s
+  61 |       timeout: 6s
+  62 |       retries: 12
+  63 |       start_period: 30s
+  64 |     restart: unless-stopped
+  65 | 
+  66 |   frontend:
+  67 |     build:
+  68 |       context: /media/darkseid/DATA/Repos/cuep/frontend
+  69 |       dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/frontend.Dockerfile
+  70 |       args:
+  71 |         API_URL: http://localhost:${BACK_PORT:-2013}/api/v1
+  72 |     ports:
+  73 |       - "${FRONT_PORT:-2014}:2014"
+  74 |     # El front solo arranca cuando la API responde: arranque determinista.
+  75 |     depends_on:
+  76 |       backend:
+  77 |         condition: service_healthy
+  78 |     init: true
+  79 |     stop_grace_period: 20s
+  80 |     healthcheck:
+  81 |       test:
+  82 |         - CMD-SHELL
+  83 |         - >-
+  84 |           node -e "fetch('http://127.0.0.1:2014/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  85 |       interval: 15s
+  86 |       timeout: 8s
+  87 |       retries: 6
+  88 |       start_period: 20s
+  89 |     restart: unless-stopped
+  90 | 
+  91 | volumes:
+  92 |   cuep_db_data:
 ```
 
 ### scripts/importar-dev.sh (213 líneas)
@@ -391,6 +418,184 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
  211 |     all)     do_all ;;
  212 |     *)       die "Uso: $0 [dump|env|restore|up|status|all]" ;;
  213 | esac
+```
+
+### scripts/stack.sh (173 líneas)
+
+```bash
+   1 | #!/usr/bin/env bash
+   2 | # Programa 10 - control del stack de CUEP en Docker para la presentacion.
+   3 | #
+   4 | #   ./scripts/stack.sh check     # preflight: daemon y puertos
+   5 | #   ./scripts/stack.sh up        # construir, levantar y esperar a que esté sano
+   6 | #   ./scripts/stack.sh stop      # detener (conserva contenedores y datos)
+   7 | #   ./scripts/stack.sh start     # volver a encender sin reconstruir
+   8 | #   ./scripts/stack.sh restart   # stop + start
+   9 | #   ./scripts/stack.sh down      # eliminar contenedores y red (conserva la base)
+  10 | #   ./scripts/stack.sh status    # tabla de estado y salud
+  11 | #   ./scripts/stack.sh logs [servicio]
+  12 | #   ./scripts/stack.sh reset     # down --volumes + rebuild + restaurar datos reales
+  13 | 
+  14 | set -euo pipefail
+  15 | 
+  16 | ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+  17 | APP_DIR="$ROOT_DIR/programs/program-10"
+  18 | BASE_COMPOSE="$APP_DIR/docker-compose.yml"
+  19 | OVERRIDE="$APP_DIR/docker-compose.dev-data.override.yml"
+  20 | 
+  21 | BACK_PORT="${BACK_PORT:-2013}"
+  22 | FRONT_PORT="${FRONT_PORT:-2014}"
+  23 | DB_PORT="${DB_PORT:-5434}"
+  24 | DB_PASSWORD="${DB_PASSWORD:-cuep_demo_password}"
+  25 | export BACK_PORT FRONT_PORT DB_PORT DB_PASSWORD
+  26 | 
+  27 | log() { printf '[stack] %s\n' "$*"; }
+  28 | die() { printf '[stack] ERROR: %s\n' "$*" >&2; exit 1; }
+  29 | 
+  30 | # ---------------------------------------------------------------- Docker/sudo
+  31 | DOCKER_SUDO=()
+  32 | if ! docker info >/dev/null 2>&1; then
+  33 |     if command -v sudo >/dev/null 2>&1; then
+  34 |         DOCKER_SUDO=(sudo -E env "BACK_PORT=$BACK_PORT" "FRONT_PORT=$FRONT_PORT" \
+  35 |             "DB_PORT=$DB_PORT" "DB_PASSWORD=$DB_PASSWORD")
+  36 |         log "El daemon necesita sudo; se usara 'sudo -E env'."
+  37 |     else
+  38 |         die "El daemon de Docker no es accesible y no hay sudo."
+  39 |     fi
+  40 | fi
+  41 | 
+  42 | compose() {
+  43 |     if [[ -f "$OVERRIDE" ]]; then
+  44 |         "${DOCKER_SUDO[@]}" docker compose -f "$BASE_COMPOSE" -f "$OVERRIDE" "$@"
+  45 |     else
+  46 |         "${DOCKER_SUDO[@]}" docker compose -f "$BASE_COMPOSE" "$@"
+  47 |     fi
+  48 | }
+  49 | 
+  50 | # ------------------------------------------------------------------ preflight
+  51 | puerto_ocupado() {
+  52 |     python3 - "$1" <<'PY'
+  53 | import socket, sys
+  54 | puerto = int(sys.argv[1])
+  55 | s = socket.socket()
+  56 | s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+  57 | try:
+  58 |     s.bind(("0.0.0.0", puerto))
+  59 | except OSError:
+  60 |     sys.exit(0)   # ocupado
+  61 | finally:
+  62 |     s.close()
+  63 | sys.exit(1)       # libre
+  64 | PY
+  65 | }
+  66 | 
+  67 | do_check() {
+  68 |     log "Daemon: ${DOCKER_SUDO[*]:-docker} (compose v$(docker compose version --short 2>/dev/null || echo '?'))"
+  69 |     local p estado_servicios
+  70 |     estado_servicios="$(compose ps --format '{{.Service}} {{.Status}}' 2>/dev/null || true)"
+  71 |     for p in "$BACK_PORT" "$FRONT_PORT" "$DB_PORT"; do
+  72 |         if puerto_ocupado "$p"; then
+  73 |             log "AVISO: el puerto $p esta ocupado (puede ser el propio stack o './scripts/backend-host.sh')."
+  74 |             log "       Si es el backend en el host, detenlo antes de levantar el contenedor."
+  75 |         else
+  76 |             log "Puerto $p libre"
+  77 |         fi
+  78 |     done
+  79 |     [[ -n "$estado_servicios" ]] && log "Servicios: ${estado_servicios//$'\n'/, }"
+  80 |     if [[ -f "$OVERRIDE" ]]; then
+  81 |         log "Override de datos reales: activo (.env.dev-import)"
+  82 |     else
+  83 |         log "Override de datos reales: NO activo (modo demo)"
+  84 |     fi
+  85 | }
+  86 | 
+  87 | # --------------------------------------------------------------------- up/down
+  88 | esperar_sano() {
+  89 |     local servicio="$1" limite="$2" i estado
+  90 |     log "Esperando a que '$servicio' esté sano ..."
+  91 |     for i in $(seq 1 "$limite"); do
+  92 |         estado="$(compose ps --format '{{.Service}} {{.Status}}' 2>/dev/null | grep "^$servicio " | awk '{print $2}' | head -1)"
+  93 |         if [[ "$estado" == *healthy* ]]; then
+  94 |             log "'$servicio' healthy"
+  95 |             return 0
+  96 |         fi
+  97 |         sleep 2
+  98 |     done
+  99 |     log "'$servicio' NO quedo healthy (estado: ${estado:-desconocido})"
+ 100 |     return 1
+ 101 | }
+ 102 | 
+ 103 | do_up() {
+ 104 |     do_check
+ 105 |     log "Construyendo y levantando el stack ..."
+ 106 |     compose up --build -d
+ 107 |     if esperar_sano backend 45; then
+ 108 |         esperar_sano frontend 20 || true
+ 109 |         log "API:  http://localhost:${BACK_PORT}/docs"
+ 110 |         log "Web:  http://localhost:${FRONT_PORT}"
+ 111 |     else
+ 112 |         log "El backend no llego a estado healthy. Logs:"
+ 113 |         compose logs --tail 30 backend || true
+ 114 |         return 1
+ 115 |     fi
+ 116 | }
+ 117 | 
+ 118 | do_stop() {
+ 119 |     log "Deteniendo el stack (los contenedores y la base se conservan) ..."
+ 120 |     compose stop
+ 121 |     log "Detenido. Para volver a encender: ./scripts/stack.sh start"
+ 122 | }
+ 123 | 
+ 124 | do_start() {
+ 125 |     log "Encendiendo el stack ..."
+ 126 |     compose start
+ 127 |     esperar_sano backend 30 || true
+ 128 |     log "API:  http://localhost:${BACK_PORT}/docs | Web: http://localhost:${FRONT_PORT}"
+ 129 | }
+ 130 | 
+ 131 | do_restart() {
+ 132 |     do_stop
+ 133 |     sleep 2
+ 134 |     do_start
+ 135 | }
+ 136 | 
+ 137 | do_down() {
+ 138 |     log "Eliminando contenedores y red (la base cuep_db_data se conserva) ..."
+ 139 |     compose down
+ 140 |     log "Apagado. Para volver: ./scripts/stack.sh up"
+ 141 | }
+ 142 | 
+ 143 | do_status() {
+ 144 |     compose ps -a
+ 145 |     local api
+ 146 |     api="$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 \
+ 147 |         "http://localhost:${BACK_PORT}/openapi.json" 2>/dev/null || echo 000)"
+ 148 |     log "API en localhost:${BACK_PORT} -> HTTP ${api}"
+ 149 | }
+ 150 | 
+ 151 | do_logs() {
+ 152 |     compose logs -f --tail 40 "${1:-backend}"
+ 153 | }
+ 154 | 
+ 155 | do_reset() {
+ 156 |     log "Reinicio total: se borra la base y se reconstruyen las imagenes ..."
+ 157 |     compose down --volumes
+ 158 |     compose up --build -d
+ 159 |     log "Para volver a traer los datos reales: ./scripts/importar-dev.sh"
+ 160 | }
+ 161 | 
+ 162 | case "${1:-status}" in
+ 163 |     check)   do_check ;;
+ 164 |     up)      do_up ;;
+ 165 |     stop)    do_stop ;;
+ 166 |     start)   do_start ;;
+ 167 |     restart) do_restart ;;
+ 168 |     down)    do_down ;;
+ 169 |     status)  do_status ;;
+ 170 |     logs)    do_logs "${2:-backend}" ;;
+ 171 |     reset)   do_reset ;;
+ 172 |     *)       die "Uso: $0 [check|up|stop|start|restart|down|status|logs|reset]" ;;
+ 173 | esac
 ```
 
 ### scripts/backend-host.sh (46 líneas)
