@@ -6,7 +6,7 @@ Preguntas y respuestas concretas para defender el programa ante preguntas técni
 
 ### ¿Qué requisito del profesor cumple el programa?
 
-Cumple el enunciado del audio: comunicación en red entre **4 máquinas simuladas con 4 contenedores Docker: un servidor y tres clientes, con tolerancia a fallos**. Si se detiene el servidor principal, cualquier cliente puede asumir el rol y continuar. En concreto: escuchar en `PUERTO_BASE + ID`, hilos separados, tabla de nodos vivos, reenvío con ACK, y autopromoción del menor ID vivo al expirar el servidor. Evidencia: servicios `n1`..`n4` en Compose, servidor inicial N#1, failover automático.
+Cumple el enunciado de la actividad: comunicación en red entre **4 máquinas simuladas con 4 contenedores Docker: un servidor y tres clientes, con tolerancia a fallos**. Si se detiene el servidor principal, cualquier cliente puede asumir el rol y continuar. En concreto: escuchar en `PUERTO_BASE + ID`, hilos separados, tabla de nodos vivos, reenvío con ACK, y autopromoción del menor ID vivo al expirar el servidor. Evidencia: servicios `n1`..`n4` en Compose, servidor inicial N#1, failover automático.
 
 ---
 

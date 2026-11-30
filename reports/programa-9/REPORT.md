@@ -17,7 +17,7 @@ Generar 130 000 000 edades almacenadas en `uint8_t` con valores entre 1 y 100, c
 
 La consigna central es demostrar que un hilo por núcleo, con una métrica distinta asignada a cada uno, permite repartir el trabajo de cuatro recorridos completos del arreglo entre cuatro CPUs.
 
-## 3. Instrucciones del audio
+## 3. Instrucciones de la actividad
 
 Transcripción parafraseada de la instrucción:
 

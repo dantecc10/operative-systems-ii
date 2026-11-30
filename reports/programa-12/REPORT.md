@@ -23,9 +23,9 @@ Los objetivos concretos son:
 5. Detectar la caída del servidor después de 6 s sin heartbeats y reelegir.
 6. Empaquetar los cuatro nodos con Docker Compose en una red bridge interna.
 
-## 3. Instrucciones del audio
+## 3. Instrucciones de la actividad
 
-La actividad indicada en el audio pide una comunicación en red entre 4 máquinas simuladas con 4 contenedores Docker: un servidor y tres clientes, con tolerancia a fallos. Si se detiene el servidor principal, cualquier cliente debe poder asumir el rol de servidor y continuar. De la misma instrucción se derivan los requisitos operativos que se implementaron:
+La actividad pide una comunicación en red entre 4 máquinas simuladas con 4 contenedores Docker: un servidor y tres clientes, con tolerancia a fallos. Si se detiene el servidor principal, cualquier cliente debe poder asumir el rol de servidor y continuar. De esa instrucción se derivan los requisitos operativos que se implementaron:
 
 - Numerar los nodos del 1 al 4 y recibir el ID por argumento o por variable de entorno `NODE_ID`.
 - Escuchar en un puerto configurable según el ID, sin usar los puertos 3000 ni 5432; se eligió `7101` a `7104`.
@@ -820,7 +820,7 @@ Si no hay daemon Docker disponible, los pasos 2–7 se pueden reproducir con cua
 
 ## 9. Cumplimiento del enunciado
 
-| Requisito del audio | Estado | Evidencia |
+| Requisito | Estado | Evidencia |
 |---|---|---|
 | 4 máquinas simuladas con 4 contenedores Docker | Cumplido | servicios `n1`..`n4` en `docker-compose.yml`. |
 | Un servidor y tres clientes | Cumplido | servidor inicial N#1; clientes N#2, N#3 y N#4. |

@@ -3,7 +3,7 @@
 ## 1. Portada
 
 - Materia: Sistemas Operativos II
-- Actividad: Programa 11, prácticas finales del audio (`de-la-rosa.ogg`, Parcial #4)
+- Actividad: Programa 11, prácticas finales de la materia (Parcial #4)
 - Tema: estadísticos distribuidos con RPC y cuatro servicios, uno por métrica
 - Alumno: Dante Castelán Carpinteyro
 - Fecha: 30 de noviembre de 2026
@@ -24,9 +24,9 @@ Objetivos concretos:
 5. Mantener un `Makefile` que recompile sin borrar las fuentes escritas a mano.
 6. Documentar todas las funciones propias y nativas, y verificar la ejecución real.
 
-## 3. Instrucciones del audio
+## 3. Instrucciones de la actividad
 
-Transcripción parafraseada de la instrucción del audio para el requisito 11:
+Instrucción para el requisito 11, transcrita de forma resumida:
 
 > Implementar un programa RPC distribuido con cuatro servicios, uno por cada estadístico: promedio, moda, varianza y mediana. El cliente debe enviar la cantidad de datos y una semilla a los cuatro servicios. Cada servidor debe generar el mismo conjunto de edades usando esa semilla y devolver únicamente su métrica. Definir la interfaz con `rpcgen`, usar números de programa diferentes y mostrar en el cliente los cuatro resultados y sus tiempos de respuesta.
 
