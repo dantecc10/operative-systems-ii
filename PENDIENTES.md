@@ -125,7 +125,7 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 - **Cubierto por:** `program-8.c` (454 líneas, 20 funciones propias).
 - **Qué hace:**
   - Genera las mismas 130 000 000 edades y calcula promedio, moda, varianza y mediana dos veces: secuencial y paralela.
-  - Divide el arreglo en rangos contiguos entre los hilos (por defecto los 16 núcleos disponibles; se puede indicar `[cantidad] [hilos]`).
+  - Divide el arreglo en rangos contiguos entre los hilos (por defecto, una CPU lógica por hilo: 16 en este equipo, que son 8 núcleos físicos con SMT; se puede indicar `[cantidad] [hilos]`).
   - Cada hilo calcula sumas e histogramas parciales de 101 contadores para cada fase; el padre reduce los resultados (`pthread_join`).
   - Mide el tiempo de cada hilo por fase con `clock_gettime(CLOCK_MONOTONIC)` y muestra una tabla de tiempos por hilo.
   - Muestra resultados, tiempo secuencial, tiempo paralelo, aceleración y una verificación de que ambos resultados coinciden.
