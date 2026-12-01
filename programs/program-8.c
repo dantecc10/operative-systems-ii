@@ -5,6 +5,7 @@
 #include <time.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <dirent.h>
 
 #define N_DEFECTO 130000000ULL
 #define EDAD_MIN 1
@@ -48,9 +49,59 @@ typedef struct {
     size_t frecuencia_moda;
 } Resultados;
 
+/*
+ * Cuenta los nucleos fisicos del equipo leyendo el core_id de cada CPU de
+ * /sys/devices/system/cpu. sysconf(_SC_NPROCESSORS_ONLN) devuelve las CPU
+ * LOGICAS (con SMT son varias por nucleo); aqui se cuentan las distintas.
+ * Devuelve 0 si el sysfs no esta disponible (por ejemplo, en otro sistema
+ * operativo), y en ese caso el dato no se muestra.
+ */
+static int nucleos_fisicos(void) {
+    static const char *raiz = "/sys/devices/system/cpu";
+    char ruta[256];
+    int ids[MAX_HILOS * 4];
+    int total = 0;
+    int unicos = 0;
+    int j;
+    DIR *dir;    struct dirent *entrada;
+
+    dir = opendir(raiz);
+    if (dir == NULL)
+        return 0;
+
+    while ((entrada = readdir(dir)) != NULL && total < (int)(sizeof(ids) / sizeof(ids[0]))) {
+        char *fin;
+        long valor;
+        int cpu;
+
+        if (strncmp(entrada->d_name, "cpu", 3) != 0)
+            continue;
+        cpu = (int)strtol(entrada->d_name + 3, &fin, 10);
+        if (fin == entrada->d_name + 3 || *fin != '\0')
+            continue;
+
+        snprintf(ruta, sizeof(ruta), "%s/cpu%d/topology/core_id", raiz, cpu);
+        FILE *f = fopen(ruta, "r");
+        if (f == NULL)
+            continue;
+        if (fscanf(f, "%ld", &valor) != 1)
+            valor = cpu; /* sin core_id: cada CPU se cuenta aparte */
+        fclose(f);
+
+        for (j = 0; j < unicos; j++) {
+            if (ids[j] == (int)valor)
+                break;
+        }
+        if (j == unicos)
+            ids[unicos++] = (int)valor;
+        total++;
+    }
+    closedir(dir);
+    return unicos;
+}
+
 /* Instante actual en segundos (reloj monotonic) */
-static double ahora(void) {
-    struct timespec ts;
+static double ahora(void) {    struct timespec ts;
 
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
         return 0.0;
@@ -61,7 +112,7 @@ static void uso(const char *prog) {
     fprintf(stderr,
             "Uso: %s [cantidad] [hilos]\n"
             "  cantidad por defecto: %llu edades\n"
-            "  hilos por defecto: los nucleos disponibles (maximo %d)\n",
+            "  hilos por defecto: las CPU logicas disponibles (maximo %d)\n",
             prog, (unsigned long long)N_DEFECTO, MAX_HILOS);
 }
 
@@ -321,6 +372,7 @@ int main(int argc, char **argv) {
     size_t n = (size_t)N_DEFECTO;
     size_t nhilos_tmp;
     int nhilos;
+    int nucleos;
     uint8_t *datos;
     Tarea tareas[MAX_HILOS];
     double tiempos[NUM_FASES][MAX_HILOS];
@@ -374,6 +426,14 @@ int main(int argc, char **argv) {
     printf("Cantidad de edades : %zu\n", n);
     printf("Rango de edades    : %d a %d\n", EDAD_MIN, EDAD_MAX);
     printf("Hilos              : %d\n", nhilos);
+    printf("CPU logicas        : %d\n", (int)sysconf(_SC_NPROCESSORS_ONLN));
+    nucleos = nucleos_fisicos();
+    if (nucleos > 0) {
+        printf("Nucleos fisicos    : %d", nucleos);
+        if (nucleos < nhilos)
+            printf(" (SMT x%d)", nhilos / nucleos);
+        printf("\n");
+    }
     tamanio = (long double)(n * sizeof(*datos)) / (1024.0L * 1024.0L);
     printf("Memoria del arreglo: %.2Lf MiB\n\n", tamanio);
 
