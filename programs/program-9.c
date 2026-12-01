@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <unistd.h>
+#include <dirent.h>
 
 #define N_DEFECTO 130000000ULL
 #define EDAD_MIN 1
@@ -34,6 +35,7 @@ typedef struct {
     Metrica metrica;
     int nucleo;
     int nucleo_real;
+    int nucleo_fisico;
     uint8_t *datos;
     size_t n;
     long double promedio_base;
@@ -166,6 +168,72 @@ static long double mediana_secuencial(const uint8_t *datos, size_t n) {
 /* -------------------------- parte paralela --------------------------- */
 
 /*
+ * Devuelve el indice del nucleo FISICO de una CPU logica, leyendo
+ * /sys/devices/system/cpu/cpuN/topology/core_id. Con SMT, las CPUs logicas
+ * 0..n-1 pueden ser hermanas de un mismo nucleo fisico; este dato permite
+ * comprobar que cada hilo quedo en un nucleo fisico distinto.
+ * Devuelve -1 si el sysfs no esta disponible.
+ */
+static int nucleo_fisico_de(int cpu_logica) {
+    char ruta[256];
+    int valor = -1;
+    FILE *f;
+
+    snprintf(ruta, sizeof(ruta), "/sys/devices/system/cpu/cpu%d/topology/core_id",
+             cpu_logica);
+    f = fopen(ruta, "r");
+    if (f == NULL)
+        return -1;
+    if (fscanf(f, "%d", &valor) != 1)
+        valor = -1;
+    fclose(f);
+    return valor;
+}
+
+/*
+ * Cuenta los nucleos fisicos del equipo leyendo el core_id de cada CPU de
+ * /sys/devices/system/cpu. Devuelve 0 si el sysfs no esta disponible.
+ */
+static int nucleos_fisicos(void) {
+    static const char *raiz = "/sys/devices/system/cpu";
+    char ruta[256];
+    int ids[CPU_SETSIZE];
+    int unicos = 0;
+    int j;
+    DIR *dir;
+    struct dirent *entrada;
+
+    dir = opendir(raiz);
+    if (dir == NULL)
+        return 0;
+
+    while ((entrada = readdir(dir)) != NULL && unicos < (int)(sizeof(ids) / sizeof(ids[0]))) {
+        char *fin;
+        long valor;
+        int cpu;
+
+        if (strncmp(entrada->d_name, "cpu", 3) != 0)
+            continue;
+        cpu = (int)strtol(entrada->d_name + 3, &fin, 10);
+        if (fin == entrada->d_name + 3 || *fin != '\0')
+            continue;
+
+        snprintf(ruta, sizeof(ruta), "%s/cpu%d/topology/core_id", raiz, cpu);
+        int fisico = nucleo_fisico_de(cpu);
+        valor = (fisico >= 0) ? fisico : cpu;
+
+        for (j = 0; j < unicos; j++) {
+            if (ids[j] == (int)valor)
+                break;
+        }
+        if (j == unicos)
+            ids[unicos++] = (int)valor;
+    }
+    closedir(dir);
+    return unicos;
+}
+
+/*
  * Cada hilo calcula una sola metrica sobre todos los datos.
  * Antes de trabajar se fija al nucleo indicado con pthread_setaffinity_np.
  */
@@ -181,6 +249,7 @@ static void *hilo_metrica(void *arg) {
         fprintf(stderr, "Aviso: no se pudo fijar el hilo %d al nucleo %d\n",
                 t->id, t->nucleo);
     t->nucleo_real = sched_getcpu();
+    t->nucleo_fisico = nucleo_fisico_de(t->nucleo_real);
 
     inicio = ahora();
     t->suma = 0;
@@ -285,19 +354,26 @@ static void imprimir_tabla(const Tarea tareas[NUM_METRICAS]) {
     char resultado[32];
     int i;
 
-    printf("\n%-6s %-10s %-14s %-11s %-14s %10s\n",
-           "Hilo", "Metrica", "Core asignado", "Core real", "Resultado", "Tiempo(s)");
-    printf("------------------------------------------------------------------------\n");
+    printf("\n%-6s %-10s %-14s %-11s %-13s %-14s %10s\n",
+           "Hilo", "Metrica", "CPU logica", "CPU real", "Nucleo fisico",
+           "Resultado", "Tiempo(s)");
+    printf("--------------------------------------------------------------------------\n");
     for (i = 0; i < NUM_METRICAS; i++) {
         if (tareas[i].metrica == MET_MODA)
             snprintf(resultado, sizeof(resultado), "%d (f=%zu)",
                      (int)tareas[i].resultado, tareas[i].frecuencia_resultado);
         else
             snprintf(resultado, sizeof(resultado), "%.6Lf", tareas[i].resultado);
-        printf("%-6d %-10s %-14d %-11d %-14s %10.4f\n",
-               tareas[i].id, nombre_metrica(tareas[i].metrica),
-               tareas[i].nucleo, tareas[i].nucleo_real,
-               resultado, tareas[i].tiempo);
+        if (tareas[i].nucleo_fisico >= 0)
+            printf("%-6d %-10s %-14d %-11d %-13d %-14s %10.4f\n",
+                   tareas[i].id, nombre_metrica(tareas[i].metrica),
+                   tareas[i].nucleo, tareas[i].nucleo_real, tareas[i].nucleo_fisico,
+                   resultado, tareas[i].tiempo);
+        else
+            printf("%-6d %-10s %-14d %-11d %-13s %-14s %10.4f\n",
+                   tareas[i].id, nombre_metrica(tareas[i].metrica),
+                   tareas[i].nucleo, tareas[i].nucleo_real, "n/d",
+                   resultado, tareas[i].tiempo);
     }
 }
 
@@ -320,6 +396,7 @@ int main(int argc, char **argv) {
     double inicio, generacion, t_sec, t_par;
     long cores = 0;
     int nucleos;
+    int fisicos;
     int i, creados = 0;
     const char *nombres[NUM_METRICAS] = { "Promedio", "Moda", "Varianza", "Mediana" };
 
@@ -342,8 +419,9 @@ int main(int argc, char **argv) {
     if (nucleos > CPU_SETSIZE)
         nucleos = CPU_SETSIZE;
     if (nucleos < NUM_METRICAS)
-        printf("AVISO: solo hay %d nucleos; se asignan round-robin a 4 hilos.\n",
+        printf("AVISO: solo hay %d CPU logicas; se asignan round-robin a 4 hilos.\n",
                nucleos);
+    fisicos = nucleos_fisicos();
 
     datos = (uint8_t *)malloc(n * sizeof(*datos));
     if (datos == NULL) {
@@ -355,7 +433,8 @@ int main(int argc, char **argv) {
     printf("=== PROGRAMA 9: UN HILO POR NUCLEO Y UNA METRICA POR HILO ===\n\n");
     printf("Cantidad de edades : %zu\n", n);
     printf("Rango de edades    : %d a %d\n", EDAD_MIN, EDAD_MAX);
-    printf("Nucleos detectados : %d\n", nucleos);
+    printf("CPU logicas        : %d\n", (int)cores);
+    printf("Nucleos fisicos    : %d\n", fisicos);
     printf("Hilos creados      : %d\n", NUM_METRICAS);
     printf("Memoria del arreglo: %.2f MiB\n\n",
            (double)n * sizeof(*datos) / (1024.0 * 1024.0));
