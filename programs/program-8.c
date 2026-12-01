@@ -50,44 +50,98 @@ typedef struct {
 } Resultados;
 
 /*
- * Cuenta los nucleos fisicos del equipo leyendo el core_id de cada CPU de
- * /sys/devices/system/cpu. sysconf(_SC_NPROCESSORS_ONLN) devuelve las CPU
- * LOGICAS (con SMT son varias por nucleo); aqui se cuentan las distintas.
- * Devuelve 0 si el sysfs no esta disponible (por ejemplo, en otro sistema
- * operativo), y en ese caso el dato no se muestra.
+ * ============================================================================
+ *  NUCLEOS FISICOS DEL EQUIPO
+ * ============================================================================
+ *
+ * Que cuenta esto y por que hace falta
+ * ------------------------------------
+ * La llamada al sistema que usa el programa para saber cuantas CPUs hay,
+ *
+ *     sysconf(_SC_NPROCESSORS_ONLN)
+ *
+ * devuelve el numero de CPU LOGICAS (los "procesadores" que el planificador
+ * puede usar), NO el numero de nucleos fisicos. En un equipo con SMT (Simultaneous
+ * Multi-Threading, aka Hyper-Threading) cada nucleo fisico expone DOS CPU
+ * logicas, de modo que se puede ver el doble de nucleos reales.
+ *
+ * Ejemplo real (este equipo): un Ryzen 7 con SMT activo
+ *
+ *     nproc                              -> 16   (CPU logicas)
+ *     lscpu | grep Core                  ->  8   (nucleos fisicos)
+ *     cat /sys/devices/system/cpu/cpu0/topology/core_id   -> 0
+ *     cat /sys/devices/system/cpu/cpu8/topology/core_id   -> 0
+ *     cat /sys/devices/system/cpu/cpu8/topology/thread_siblings_list -> 0,8
+ *
+ * Es decir: las CPU 0 y 8 son las dos halves del MISMO nucleo fisico 0.
+ *
+ * De donde sale la informacion
+ * ----------------------------
+ * En Linux, sysfs expone la topologia de cada CPU en:
+ *
+ *     /sys/devices/system/cpu/cpuN/topology/core_id
+ *
+ * que contiene el indice del nucleo FISICO al que pertenece la CPU logica N.
+ * Hay un archivo por CPU logica; contando los valores DISTINTOS se obtiene el
+ * numero de nucleos fisicos (8 en el ejemplo).
+ *
+ * Lo que hace este programa con los datos
+ * ---------------------------------------
+ *  1. Abre /sys/devices/system/cpu con opendir().
+ *  2. Recorre las entradas con readdir() y se queda solo con las que se
+ *     llaman "cpu" seguido de digitos (cpu0, cpu1, ... cpu15). Se descartan
+ *     "cpuidle", "cpufreq", "cpuidle" y el resto de entradas del directorio.
+ *  3. Para cada CPU valida el numero con strtol() y exige que no sobre
+ *     ningun caracter (asi "cpufreq" queda descartado).
+ *  4. Construye la ruta .../cpuN/topology/core_id y lee el numero con
+ *     fopen() + fscanf().
+ *  5. Guarda el valor en un arreglo pequeno y cuenta solo los que NO estaban
+ *     antes (comparacion lineal: son poche entradas, no compensa ordenar).
+ *  6. Devuelve cuantos nucleos fisicos hay.
+ *
+ * Valores de retorno
+ * ------------------
+ *   > 0  numero de nucleos fisicos detectados.
+ *   = 0  no se pudo determinar (sysfs ausente, por ejemplo en otro sistema
+ *        operativo). En ese caso el programa NO muestra el dato: es mejor
+ *        callar que inventar un numero.
  */
 static int nucleos_fisicos(void) {
-    static const char *raiz = "/sys/devices/system/cpu";
-    char ruta[256];
-    int ids[MAX_HILOS * 4];
-    int total = 0;
-    int unicos = 0;
+    static const char *raiz = "/sys/devices/system/cpu"; /* raiz del sysfs */
+    char ruta[256];                       /* ruta completa al archivo core_id */
+    int ids[MAX_HILOS * 4];               /* nucleos fisicos ya vistos */
+    int total = 0;                        /* CPUs examinate (diagnostico) */
+    int unicos = 0;                       /* nucleos fisicos distintos */
     int j;
-    DIR *dir;    struct dirent *entrada;
+    DIR *dir;
+    struct dirent *entrada;
 
     dir = opendir(raiz);
     if (dir == NULL)
-        return 0;
+        return 0;                          /* sin sysfs: no hay dato */
 
     while ((entrada = readdir(dir)) != NULL && total < (int)(sizeof(ids) / sizeof(ids[0]))) {
-        char *fin;
-        long valor;
-        int cpu;
+        char *fin;                         /* puntero al final del numero leido */
+        long valor;                        /* valor de core_id */
+        int cpu;                           /* indice de la CPU logica */
 
+        /* Solo interesan las entradas "cpu" + digitos (cpu0, cpu1, ...). */
         if (strncmp(entrada->d_name, "cpu", 3) != 0)
             continue;
         cpu = (int)strtol(entrada->d_name + 3, &fin, 10);
         if (fin == entrada->d_name + 3 || *fin != '\0')
-            continue;
+            continue;                      /* "cpufreq", "cpuidle", ... no valen */
 
+        /* Lee el indice del nucleo fisico de esta CPU logica. */
         snprintf(ruta, sizeof(ruta), "%s/cpu%d/topology/core_id", raiz, cpu);
         FILE *f = fopen(ruta, "r");
         if (f == NULL)
-            continue;
+            continue;                      /* esa CPU no expone topologia */
         if (fscanf(f, "%ld", &valor) != 1)
             valor = cpu; /* sin core_id: cada CPU se cuenta aparte */
         fclose(f);
 
+        /* cuenta el valor solo si es un nucleo fisico nuevo. */
         for (j = 0; j < unicos; j++) {
             if (ids[j] == (int)valor)
                 break;
@@ -101,7 +155,8 @@ static int nucleos_fisicos(void) {
 }
 
 /* Instante actual en segundos (reloj monotonic) */
-static double ahora(void) {    struct timespec ts;
+static double ahora(void) {
+    struct timespec ts;
 
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
         return 0.0;

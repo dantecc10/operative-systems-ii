@@ -168,11 +168,34 @@ static long double mediana_secuencial(const uint8_t *datos, size_t n) {
 /* -------------------------- parte paralela --------------------------- */
 
 /*
- * Devuelve el indice del nucleo FISICO de una CPU logica, leyendo
- * /sys/devices/system/cpu/cpuN/topology/core_id. Con SMT, las CPUs logicas
- * 0..n-1 pueden ser hermanas de un mismo nucleo fisico; este dato permite
- * comprobar que cada hilo quedo en un nucleo fisico distinto.
- * Devuelve -1 si el sysfs no esta disponible.
+ * ============================================================================
+ *  NUCLEO FISICO DE UNA CPU LOGICA
+ * ============================================================================
+ *
+ * sched_getcpu() devuelve la CPU LOGICA en la que se esta ejecutando el
+ * hilo, no el nucleo fisico. Con SMT (Simultaneous Multi-Threading) dos CPU
+ * logicas pueden pertenecer al MISMO nucleo fisico, de modo que "el hilo 0 y
+ * el hilo 8" estan en un solo nucleo de hardware.
+ *
+ * En Linux la topologia se publica en sysfs:
+ *
+ *     /sys/devices/system/cpu/cpuN/topology/core_id
+ *
+ * donde N es el indice de la CPU LOGICA y el contenido es el indice del
+ * nucleo FISICO. Ejemplo en este equipo (8 nucleos, SMT x2):
+ *
+ *     cpu0  -> core_id 0        (y su hermano SMT es la cpu8)
+ *     cpu8  -> core_id 0
+ *     cpu15 -> core_id 7
+ *
+ * Con este dato el programa puede demostrar que los cuatro hilos fijados
+ * (CPU logicas 0..3) quedaron en cuatro nucleos FISICOS distintos y no en
+ * hermanos SMT del mismo.
+ *
+ * Valor de retorno
+ * ----------------
+ *   >= 0  indice del nucleo fisico.
+ *   = -1  no se pudo determinar (sysfs ausente o la CPU no expone topologia).
  */
 static int nucleo_fisico_de(int cpu_logica) {
     char ruta[256];
@@ -191,8 +214,30 @@ static int nucleo_fisico_de(int cpu_logica) {
 }
 
 /*
- * Cuenta los nucleos fisicos del equipo leyendo el core_id de cada CPU de
- * /sys/devices/system/cpu. Devuelve 0 si el sysfs no esta disponible.
+ * ============================================================================
+ *  CUANTOS NUCLEOS FISICOS TIENE EL EQUIPO
+ * ============================================================================
+ *
+ * sysconf(_SC_NPROCESSORS_ONLN) devuelve las CPU LOGICAS disponibles (16 en
+ * este equipo), que no son los nucleos fisicos (8): con SMT cada nucleo
+ * publica dos hilos de hardware.
+ *
+ * Para obtener los nucleos reales se recorre /sys/devices/system/cpu y se lee
+ * el core_id de cada CPU logica; contando los valores DISTINTOS se obtiene el
+ * numero de nucleos fisicos.
+ *
+ * Pasos:
+ *  1. opendir() sobre /sys/devices/system/cpu.
+ *  2. readdir() y filtro de las entradas "cpu" + digitos (cpu0, cpu1, ...).
+ *     Se descartan cpufreq, cpuidle y demas.
+ *  3. strtol() valida que tras "cpu" solo haya digitos.
+ *  4. Se lee topology/core_id de esa CPU (nucleo_fisico_de()).
+ *  5. Si la CPU no expone core_id, se usa su propio indice como valor unico
+ *     (caso conservador: se cuentan como nucleos distintos).
+ *  6. Se cuentan los valores distintos (comparacion lineal: son pocas CPUs).
+ *
+ * Devuelve 0 si el sysfs no esta disponible; en ese caso el programa no
+ * muestra el dato en lugar de suponer un numero.
  */
 static int nucleos_fisicos(void) {
     static const char *raiz = "/sys/devices/system/cpu";
@@ -212,12 +257,14 @@ static int nucleos_fisicos(void) {
         long valor;
         int cpu;
 
+        /* Solo las entradas "cpu" + digitos. */
         if (strncmp(entrada->d_name, "cpu", 3) != 0)
             continue;
         cpu = (int)strtol(entrada->d_name + 3, &fin, 10);
         if (fin == entrada->d_name + 3 || *fin != '\0')
             continue;
 
+        /* Nucleo fisico de esta CPU logica (si el sysfs lo publica). */
         snprintf(ruta, sizeof(ruta), "%s/cpu%d/topology/core_id", raiz, cpu);
         int fisico = nucleo_fisico_de(cpu);
         valor = (fisico >= 0) ? fisico : cpu;

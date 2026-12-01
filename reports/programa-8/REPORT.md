@@ -7,7 +7,7 @@
 - Alumno: Dante Castelán Carpinteyro
 - Fecha: 26 de noviembre de 2026
 - Lenguaje: C (gcc 13.3.0, Linux, pthreads)
-- Archivo: `programs/program-8.c` (514 líneas)
+- Archivo: `programs/program-8.c` (569 líneas)
 - Estado del reporte: actualizado al código actual y a la ejecución real del equipo.
 
 ## 2. Objetivo
@@ -54,7 +54,7 @@ gcc -O2 -Wall -Wextra -pthread programs/program-8.c -o programs/program-8
 
 ## 5. Implementación realizada
 
-El código vive en `programs/program-8.c` (514 líneas). A continuacion se explica **todo el código en el mismo orden en que aparece en el archivo**: cabeceras, constantes, tipos propios, las 21 funciones propias (una por una) y los detalles del reparto, las fases, las reducciones y las mediciones.
+El código vive en `programs/program-8.c` (569 líneas). A continuacion se explica **todo el código en el mismo orden en que aparece en el archivo**: cabeceras, constantes, tipos propios, las 21 funciones propias (una por una) y los detalles del reparto, las fases, las reducciones y las mediciones.
 
 ### 5.1 Cabeceras e includes (líneas 1-8)
 
@@ -145,37 +145,41 @@ typedef struct {
 
 ```c
 static int nucleos_fisicos(void) {
-    static const char *raiz = "/sys/devices/system/cpu";
-    char ruta[256];
-    int ids[MAX_HILOS * 4];
-    int total = 0;
-    int unicos = 0;
+    static const char *raiz = "/sys/devices/system/cpu"; /* raiz del sysfs */
+    char ruta[256];                       /* ruta completa al archivo core_id */
+    int ids[MAX_HILOS * 4];               /* nucleos fisicos ya vistos */
+    int total = 0;                        /* CPUs examinate (diagnostico) */
+    int unicos = 0;                       /* nucleos fisicos distintos */
     int j;
-    DIR *dir;    struct dirent *entrada;
+    DIR *dir;
+    struct dirent *entrada;
 
     dir = opendir(raiz);
     if (dir == NULL)
-        return 0;
+        return 0;                          /* sin sysfs: no hay dato */
 
     while ((entrada = readdir(dir)) != NULL && total < (int)(sizeof(ids) / sizeof(ids[0]))) {
-        char *fin;
-        long valor;
-        int cpu;
+        char *fin;                         /* puntero al final del numero leido */
+        long valor;                        /* valor de core_id */
+        int cpu;                           /* indice de la CPU logica */
 
+        /* Solo interesan las entradas "cpu" + digitos (cpu0, cpu1, ...). */
         if (strncmp(entrada->d_name, "cpu", 3) != 0)
             continue;
         cpu = (int)strtol(entrada->d_name + 3, &fin, 10);
         if (fin == entrada->d_name + 3 || *fin != '\0')
-            continue;
+            continue;                      /* "cpufreq", "cpuidle", ... no valen */
 
+        /* Lee el indice del nucleo fisico de esta CPU logica. */
         snprintf(ruta, sizeof(ruta), "%s/cpu%d/topology/core_id", raiz, cpu);
         FILE *f = fopen(ruta, "r");
         if (f == NULL)
-            continue;
+            continue;                      /* esa CPU no expone topologia */
         if (fscanf(f, "%ld", &valor) != 1)
             valor = cpu; /* sin core_id: cada CPU se cuenta aparte */
         fclose(f);
 
+        /* cuenta el valor solo si es un nucleo fisico nuevo. */
         for (j = 0; j < unicos; j++) {
             if (ids[j] == (int)valor)
                 break;
@@ -189,11 +193,18 @@ static int nucleos_fisicos(void) {
 }
 ```
 
-- **Línea de inicio:** 59
+- **Línea de inicio:** 109
 - **Propósito:** contar los **núcleos físicos** del equipo, que no coinciden con el número de CPU lógicas cuando hay SMT (hyper-threading) activo.
 - **Parámetros:** `void` — no recibe parámetros; la raíz del sysfs es una constante interna (`"/sys/devices/system/cpu"`).
 - **Valor de retorno:** `int` — cantidad de núcleos físicos distintos detectados. Devuelve `0` si el sysfs no existe o no se puede abrir (por ejemplo, en un sistema operativo sin `/sys`), y en ese caso el programa no imprime la línea de núcleos físicos.
-- **Papel concreto en el programa:** se invoca en `main` en la línea 430 y alimenta la línea `Nucleos fisicos : 8 (SMT x2)`. No cambia el número de hilos: los 16 hilos por fase siguen siendo uno por CPU lógica. El detalle importante para la defensa es que `sysconf(_SC_NPROCESSORS_ONLN)` devuelve **CPU lógicas**, no núcleos físicos, así que sin esta función el reporte afirmaría erróneamente que el equipo tiene 16 núcleos.
+- **Papel concreto en el programa:** se invoca en `main` en la línea 485 y alimenta la línea `Nucleos fisicos : 8 (SMT x2)`. No cambia el número de hilos: los 16 hilos por fase siguen siendo uno por CPU lógica. El detalle importante para la defensa es que `sysconf(_SC_NPROCESSORS_ONLN)` devuelve **CPU lógicas**, no núcleos físicos, así que sin esta función el reporte afirmaría erróneamente que el equipo tiene 16 núcleos.
+
+**Qué es el sysfs y por qué hace falta esta función:**
+
+- **Qué es el sysfs.** *sysfs* es el sistema de archivos virtual que el kernel de Linux monta en `/sys`. Publica el estado del hardware en texto plano, sin llamadas al sistema: cada CPU aparece como el subdirectorio `/sys/devices/system/cpu/cpuN`, y dentro de `cpuN/topology/` vive el archivo `core_id`, cuyo contenido es el **índice del núcleo físico** al que pertenece esa CPU lógica. En este equipo `cpu0/topology/core_id` y `cpu8/topology/core_id` valen ambos `0`, porque las dos son las dos mitades de hardware del mismo núcleo 0.
+- **Por qué `_SC_NPROCESSORS_ONLN` no sirve para esto.** La llamada `sysconf(_SC_NPROCESSORS_ONLN)` devuelve el número de **CPU lógicas**, es decir, los *hilos de hardware* que el planificador puede usar. No cuenta núcleos. Con SMT activo cada núcleo físico publica dos hilos, así que el equipo de prueba aparece como 16 CPU lógicas aunque solo tenga 8 núcleos reales. Afirmar "16 núcleos" sería inexacto, y la aceleración medida no se podría atribuir a 16 unidades de ejecución.
+- **Cómo se cuenta el `core_id`.** La función recorre `/sys/devices/system/cpu` con `opendir`/`readdir`, filtra las entradas que son una CPU (nombre `cpu` seguido de dígitos, validado con `strtol`) y lee el `core_id` de cada una. Como las CPU lógicas de un mismo núcleo comparten `core_id`, **contar los valores distintos** de `core_id` da directamente el número de núcleos físicos: 8 valores distintos (0 a 7) entre 16 CPU lógicas. La deduplicación es una comparación lineal sobre un arreglo pequeño (`ids`), porque son pocas entradas y no compensa ordenar.
+- **Qué se devuelve si no hay sysfs.** Si `opendir` falla —porque el sistema no monta `/sys`, como ocurriría en otro sistema operativo o en un contenedor muy recortado— la función devuelve `0` y el programa **omite la línea de núcleos físicos** en lugar de suponer un número. Es una degradación elegantemente tolerante, no un error: es mejor callar que inventar un dato.
 
 **Cómo funciona, paso a paso:**
 
@@ -205,12 +216,15 @@ static int nucleos_fisicos(void) {
 6. El `core_id` se busca en el arreglo `ids`; si no estaba, se agrega. Al final se devuelve el tamaño de ese conjunto, es decir, **el número de valores distintos de `core_id`**, que es el número de núcleos físicos.
 7. `closedir` cierra el directorio y se devuelve el conteo.
 
+El bloque de comentario que precede a la función (líneas 52-108) documenta en el propio código los cuatro puntos anteriores: qué es el sysfs, por qué `_SC_NPROCESSORS_ONLN` devuelve CPU lógicas y no núcleos, los seis pasos del recorrido y los valores de retorno (`> 0` núcleos detectados, `= 0` sysfs ausente). Los comentarios en línea de cada variable (`raiz`, `ruta`, `ids`, `total`, `unicos`, `fin`, `valor`, `cpu`) y de cada rama (`return 0`, `continue`) explican en el punto exacto qué representa cada dato.
+
 En el equipo de prueba el resultado es `8`: las 16 CPU lógicas se reparen en pares que comparten `core_id` (hermanos SMT 0-8, 1-9, 2-10, 3-11, 4-12, 5-13, 6-14 y 7-15), de modo que el factor es `16 / 8 = 2` y el programa lo muestra como `SMT x2`.
 
 #### `ahora()`
 
 ```c
-static double ahora(void) {    struct timespec ts;
+static double ahora(void) {
+    struct timespec ts;
 
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
         return 0.0;
@@ -218,7 +232,7 @@ static double ahora(void) {    struct timespec ts;
 }
 ```
 
-- **Línea de inicio:** 104
+- **Línea de inicio:** 158
 - **Propósito:** obtener el instante actual del reloj monotónico en segundos como número de punto flotante.
 - **Parámetros:** `void` — no recibe parámetros.
 - **Valor de retorno:** `double` — segundos desde un origen arbitrario y estable; devuelve `0.0` si `clock_gettime` falla.
@@ -236,7 +250,7 @@ static void uso(const char *prog) {
 }
 ```
 
-- **Línea de inicio:** 111
+- **Línea de inicio:** 166
 - **Propósito:** imprimir en `stderr` la ayuda de invocacion del programa.
 - **Parámetros:** `const char *prog` — nombre del ejecutable, que se inserta en el mensaje.
 - **Valor de retorno:** `void` — no devuelve valor.
@@ -258,7 +272,7 @@ static int leer_numero(const char *texto, size_t *valor) {
 }
 ```
 
-- **Línea de inicio:** 120
+- **Línea de inicio:** 175
 - **Propósito:** convertir una cadena decimal en un `size_t` positivo con validación estricta.
 - **Parámetros:** `const char *texto` — cadena a convertir; `size_t *valor` — destino del valor ya convertido.
 - **Valor de retorno:** `int` — `1` si la cadena es valida y `0` si esta vacia, tiene caracteres sobrantes, es cero, negativa o excede `SIZE_MAX`.
@@ -275,11 +289,11 @@ static void generar_edades(uint8_t *datos, size_t n) {
 }
 ```
 
-- **Línea de inicio:** 133
+- **Línea de inicio:** 188
 - **Propósito:** llenar el arreglo con edades aleatorias uniformes entre 1 y 100.
 - **Parámetros:** `uint8_t *datos` — arreglo destino; `size_t n` — cantidad de elementos.
 - **Valor de retorno:** `void` — el resultado queda escrito en `datos`.
-- **Papel concreto en el programa:** ejecuta la etapa de generación cronometrada en `main` (líneas 440-442), antes de que empiecen las comparaciones.
+- **Papel concreto en el programa:** ejecuta la etapa de generación cronometrada en `main` (líneas 495-497), antes de que empiecen las comparaciones.
 
 ### 5.5 Estadísticos secuenciales (referencia)
 
@@ -296,11 +310,11 @@ static long double promedio_secuencial(const uint8_t *datos, size_t n) {
 }
 ```
 
-- **Línea de inicio:** 142
+- **Línea de inicio:** 197
 - **Propósito:** calcular la media aritmetica de las edades en una sola pasada.
 - **Parámetros:** `const uint8_t *datos` — arreglo de edades; `size_t n` — cantidad de elementos.
 - **Valor de retorno:** `long double` — promedio de los `n` valores.
-- **Papel concreto en el programa:** produce la referencia secuencial del promedio en `main` (línea 447); acumula en `uint64_t` y divide ya en `long double`.
+- **Papel concreto en el programa:** produce la referencia secuencial del promedio en `main` (línea 502); acumula en `uint64_t` y divide ya en `long double`.
 
 #### `moda_secuencial()`
 
@@ -324,11 +338,11 @@ static void moda_secuencial(const uint8_t *datos, size_t n,
 }
 ```
 
-- **Línea de inicio:** 151
+- **Línea de inicio:** 206
 - **Propósito:** encontrar la edad mas frecuente mediante un histograma de 101 contadores.
 - **Parámetros:** `const uint8_t *datos` — arreglo de edades; `size_t n` — cantidad; `size_t *moda` y `size_t *frecuencia` — salidas.
 - **Valor de retorno:** `void` — devuelve la moda y su frecuencia a traves de los punteros.
-- **Papel concreto en el programa:** referencia secuencial de la moda (línea 448); no ordena los datos y recorre las edades de 1 a 100 en orden creciente.
+- **Papel concreto en el programa:** referencia secuencial de la moda (línea 503); no ordena los datos y recorre las edades de 1 a 100 en orden creciente.
 
 #### `varianza_secuencial()`
 
@@ -346,11 +360,11 @@ static long double varianza_secuencial(const uint8_t *datos, size_t n,
 }
 ```
 
-- **Línea de inicio:** 169
+- **Línea de inicio:** 224
 - **Propósito:** calcular la varianza poblacional como promedio de las diferencias al cuadrado respecto de la media.
 - **Parámetros:** `const uint8_t *datos` — arreglo; `size_t n` — cantidad; `long double promedio` — media ya calculada.
 - **Valor de retorno:** `long double` — varianza de los datos.
-- **Papel concreto en el programa:** referencia secuencial de la varianza (línea 449); recibe el promedio secuencial para no recalcularlo.
+- **Papel concreto en el programa:** referencia secuencial de la varianza (línea 504); recibe el promedio secuencial para no recalcularlo.
 
 #### `mediana_secuencial()`
 
@@ -380,11 +394,11 @@ static long double mediana_secuencial(const uint8_t *datos, size_t n) {
 }
 ```
 
-- **Línea de inicio:** 181
+- **Línea de inicio:** 236
 - **Propósito:** obtener la mediana acumulando el histograma hasta las posiciones centrales.
 - **Parámetros:** `const uint8_t *datos` — arreglo; `size_t n` — cantidad.
 - **Valor de retorno:** `long double` — promedio de los dos valores centrales.
-- **Papel concreto en el programa:** referencia secuencial de la mediana (línea 450); usa los objetivos `(n+1)/2` y `(n+2)/2` sin ordenar el arreglo.
+- **Papel concreto en el programa:** referencia secuencial de la mediana (línea 505); usa los objetivos `(n+1)/2` y `(n+2)/2` sin ordenar el arreglo.
 
 Las cuatro funciones secuenciales son las mismas ideas del programa 7: un recorrido para la suma, histogramas para moda y mediana y una pasada de diferencias al cuadrado para la varianza. Se ejecutan antes de la fase paralela y sirven para verificar que los hilos no alteran el resultado.
 
@@ -423,7 +437,7 @@ static void *trabajar(void *arg) {
 }
 ```
 
-- **Línea de inicio:** 208
+- **Línea de inicio:** 263
 - **Propósito:** cuerpo generico de los hilos de las fases de promedio, moda y mediana.
 - **Parámetros:** `void *arg` — se convierte a `Tarea *`; contiene el rango, la fase y los acumuladores del hilo.
 - **Valor de retorno:** `void *` — siempre `NULL`; los resultados se dejan en la estructura `Tarea`.
@@ -448,7 +462,7 @@ static void *trabajar_varianza(void *arg) {
 }
 ```
 
-- **Línea de inicio:** 238
+- **Línea de inicio:** 293
 - **Propósito:** cuerpo especifico de los hilos de la fase de varianza.
 - **Parámetros:** `void *arg` — se convierte a `Tarea *`; `t->suma` contiene el promedio global calculado en la fase anterior.
 - **Valor de retorno:** `void *` — siempre `NULL`; deja la suma de cuadrados en `t->suma_cuad`.
@@ -480,7 +494,7 @@ static void ejecutar_fase(Tarea *tareas, int nhilos, Fase fase,
 }
 ```
 
-- **Línea de inicio:** 254
+- **Línea de inicio:** 309
 - **Propósito:** lanzar `nhilos` hilos para una fase, esperar a todos y guardar el tiempo de cada uno.
 - **Parámetros:** `Tarea *tareas` — vector de tareas; `int nhilos` — número de hilos; `Fase fase` — fase a ejecutar; `double tiempos[NUM_FASES][MAX_HILOS]` — tabla de tiempos.
 - **Valor de retorno:** `void` — no devuelve valor; actualiza `tiempos[fase][i]`.
@@ -500,11 +514,11 @@ static void reducir_histograma(const Tarea *tareas, int nhilos, Histograma *tota
 }
 ```
 
-- **Línea de inicio:** 273
+- **Línea de inicio:** 328
 - **Propósito:** sumar los histogramas parciales de todos los hilos en un histograma global de 101 contadores.
 - **Parámetros:** `const Tarea *tareas` — vector de tareas con sus histogramas; `int nhilos` — número de hilos; `Histograma *total` — histograma reducido de salida.
 - **Valor de retorno:** `void` — el resultado queda en `total`.
-- **Papel concreto en el programa:** se usa dos veces en `main`: antes de `reducir_moda` (línea 479) y antes de `reducir_mediana` (línea 489).
+- **Papel concreto en el programa:** se usa dos veces en `main`: antes de `reducir_moda` (línea 534) y antes de `reducir_mediana` (línea 544).
 
 #### `reducir_suma()`
 
@@ -519,11 +533,11 @@ static long double reducir_suma(const Tarea *tareas, int nhilos, size_t n) {
 }
 ```
 
-- **Línea de inicio:** 283
+- **Línea de inicio:** 338
 - **Propósito:** sumar las contribuciones parciales y dividir entre `n` para obtener el promedio global.
 - **Parámetros:** `const Tarea *tareas` — sumas parciales; `int nhilos` — número de hilos; `size_t n` — total de edades.
 - **Valor de retorno:** `long double` — promedio paralelo.
-- **Papel concreto en el programa:** cierra la fase de promedio en `main` (línea 476) y entrega el valor que después se copiara a los hilos de la varianza.
+- **Papel concreto en el programa:** cierra la fase de promedio en `main` (línea 531) y entrega el valor que después se copiara a los hilos de la varianza.
 
 #### `reducir_varianza()`
 
@@ -538,11 +552,11 @@ static long double reducir_varianza(const Tarea *tareas, int nhilos, size_t n) {
 }
 ```
 
-- **Línea de inicio:** 292
+- **Línea de inicio:** 347
 - **Propósito:** sumar las sumas de cuadrados parciales y dividir entre `n`.
 - **Parámetros:** `const Tarea *tareas` — valores `suma_cuad` de cada hilo; `int nhilos` — número de hilos; `size_t n` — total de edades.
 - **Valor de retorno:** `long double` — varianza paralela.
-- **Papel concreto en el programa:** produce la varianza del bloque paralelo en la línea 486 de `main`.
+- **Papel concreto en el programa:** produce la varianza del bloque paralelo en la línea 541 de `main`.
 
 #### `reducir_moda()`
 
@@ -562,11 +576,11 @@ static size_t reducir_moda(const Histograma *histo) {
 }
 ```
 
-- **Línea de inicio:** 301
+- **Línea de inicio:** 356
 - **Propósito:** buscar la edad con la frecuencia maxima dentro del histograma ya reducido.
 - **Parámetros:** `const Histograma *histo` — histograma global.
 - **Valor de retorno:** `size_t` — edad que actua como moda.
-- **Papel concreto en el programa:** determina la moda paralela en la línea 480; la comparación estricta hace que un empate se resuelva por la edad menor.
+- **Papel concreto en el programa:** determina la moda paralela en la línea 535; la comparación estricta hace que un empate se resuelva por la edad menor.
 
 #### `reducir_mediana()`
 
@@ -592,11 +606,11 @@ static long double reducir_mediana(const Histograma *histo, size_t n) {
 }
 ```
 
-- **Línea de inicio:** 315
+- **Línea de inicio:** 370
 - **Propósito:** localizar los dos valores centrales recorriendo el histograma acumulado.
 - **Parámetros:** `const Histograma *histo` — histograma global; `size_t n` — total de edades.
 - **Valor de retorno:** `long double` — promedio de los dos valores centrales.
-- **Papel concreto en el programa:** determina la mediana paralela en la línea 490 sin ordenar los 130 millones de edades.
+- **Papel concreto en el programa:** determina la mediana paralela en la línea 545 sin ordenar los 130 millones de edades.
 
 #### `frecuencia_de_moda()`
 
@@ -606,11 +620,11 @@ static size_t frecuencia_de_moda(const Histograma *histo, size_t moda) {
 }
 ```
 
-- **Línea de inicio:** 336
+- **Línea de inicio:** 391
 - **Propósito:** consultar cuantas veces aparece la moda en el histograma reducido.
 - **Parámetros:** `const Histograma *histo` — histograma global; `size_t moda` — edad ya elegida.
 - **Valor de retorno:** `size_t` — frecuencia de esa edad.
-- **Papel concreto en el programa:** completa el resultado paralelo de la moda en la línea 481 para poder compararlo con el secuencial.
+- **Papel concreto en el programa:** completa el resultado paralelo de la moda en la línea 536 para poder compararlo con el secuencial.
 
 Las siete funciones anteriores forman el corazon paralelo: `ejecutar_fase` sincroniza, las cinco funciones `reducir_*` combinan las contribuciones y `frecuencia_de_moda` extrae un dato del histograma ya reducido.
 
@@ -637,11 +651,11 @@ static void imprimir_tiempos(const double tiempos[NUM_FASES][MAX_HILOS], int nhi
 }
 ```
 
-- **Línea de inicio:** 341
+- **Línea de inicio:** 396
 - **Propósito:** mostrar la tabla de tiempos de cada hilo en cada una de las cuatro fases.
 - **Parámetros:** `const double tiempos[NUM_FASES][MAX_HILOS]` — tabla llenada por `ejecutar_fase`; `int nhilos` — número de filas.
 - **Valor de retorno:** `void` — no devuelve valor; imprime por salida estandar.
-- **Papel concreto en el programa:** cumple la exigencia de mostrar el tiempo por hilo o núcleo; se invoca en la línea 501 de `main`. Cada fila es un hilo, es decir, una CPU lógica; los pares de hermanos SMT compiten por el mismo núcleo físico.
+- **Papel concreto en el programa:** cumple la exigencia de mostrar el tiempo por hilo o núcleo; se invoca en la línea 556 de `main`. Cada fila es un hilo, es decir, una CPU lógica; los pares de hermanos SMT compiten por el mismo núcleo físico.
 
 #### `coinciden()`
 
@@ -659,13 +673,13 @@ static int coinciden(const Resultados *a, const Resultados *b) {
 }
 ```
 
-- **Línea de inicio:** 359
+- **Línea de inicio:** 414
 - **Propósito:** comparar los resultados secuencial y paralelo con una tolerancia numerica.
 - **Parámetros:** `const Resultados *a` — resultados secuenciales; `const Resultados *b` — resultados paralelos.
 - **Valor de retorno:** `int` — `1` si coinciden y `0` si difieren.
-- **Papel concreto en el programa:** decide la última línea de la salida (líneas 509-510); promedio, varianza y mediana se comparan con tolerancia `1e-6`, moda y frecuencia de forma exacta.
+- **Papel concreto en el programa:** decide la última línea de la salida (líneas 564-565); promedio, varianza y mediana se comparan con tolerancia `1e-6`, moda y frecuencia de forma exacta.
 
-### 5.9 Función `main` — recorrido completo (líneas 371-514)
+### 5.9 Función `main` — recorrido completo (líneas 426-569)
 
 #### `main()`
 
@@ -816,13 +830,13 @@ int main(int argc, char **argv) {
 }
 ```
 
-- **Línea de inicio:** 371
+- **Línea de inicio:** 426
 - **Propósito:** punto de entrada: configurar, validar, generar, calcular en las dos versiones, medir, comparar y liberar.
 - **Parámetros:** `int argc` — número de argumentos; `char **argv` — vector de argumentos.
 - **Valor de retorno:** `int` — `0` si termina correctamente y `1` ante argumentos, cantidad o memoria invalidos.
-- **Papel concreto en el programa:** detecta las CPU lógicas con `sysconf` (línea 385) y los núcleos físicos con `nucleos_fisicos()` (línea 430), reparte los rangos continuos entre los hilos (líneas 461-471), ejecuta las cuatro fases con sus reducciones (475-490), imprime la comparación y libera el arreglo.
+- **Papel concreto en el programa:** detecta las CPU lógicas con `sysconf` (línea 440) y los núcleos físicos con `nucleos_fisicos()` (línea 485), reparte los rangos continuos entre los hilos (líneas 516-526), ejecuta las cuatro fases con sus reducciones (530-545), imprime la comparación y libera el arreglo.
 
-El bloque de identificación del equipo (líneas 425-438) imprime tres datos distintos que conviene no confundir:
+El bloque de identificación del equipo (líneas 480-493) imprime tres datos distintos que conviene no confundir:
 
 ```c
     printf("Hilos              : %d\n", nhilos);
@@ -840,7 +854,7 @@ El bloque de identificación del equipo (líneas 425-438) imprime tres datos dis
 
 ### 5.10 Reparto de rangos entre hilos
 
-El reparto se calcula en las líneas 461-471. Para el hilo `i` (con `i` desde 0 hasta `nhilos - 1`):
+El reparto se calcula en las líneas 516-526. Para el hilo `i` (con `i` desde 0 hasta `nhilos - 1`):
 
 ```c
 size_t inicio_rango = (n / (size_t)nhilos) * (size_t)i +
@@ -873,11 +887,11 @@ Las fases son secuenciales entre si porque la varianza depende del promedio; den
 
 ### 5.12 Reducción de histogramas
 
-`reducir_histograma` (líneas 273-281) recorre los 16 histogramas parciales y suma los 101 contadores de cada edad en un único `Histograma`. Es una reducción `O(nhilos * 101)` sobre 101 contadores, insignificante frente a los 130 millones de lecturas. Este mecanismo permite que moda y mediana se calculen paralelamente sin ordenar: la moda es el máximo del histograma global y la mediana se obtiene acumulando frecuencias hasta las posiciones `(n+1)/2` y `(n+2)/2`.
+`reducir_histograma` (líneas 328-336) recorre los 16 histogramas parciales y suma los 101 contadores de cada edad en un único `Histograma`. Es una reducción `O(nhilos * 101)` sobre 101 contadores, insignificante frente a los 130 millones de lecturas. Este mecanismo permite que moda y mediana se calculen paralelamente sin ordenar: la moda es el máximo del histograma global y la mediana se obtiene acumulando frecuencias hasta las posiciones `(n+1)/2` y `(n+2)/2`.
 
 ### 5.13 Uso del promedio global para la varianza
 
-La varianza necesita la media de **todo** el arreglo, no la de un rango. `main` calcula `par.promedio` con `reducir_suma` (línea 476) y, antes de lanzar la fase de varianza, copia ese valor en `tareas[i].suma` para todos los hilos (líneas 483-484). `trabajar_varianza` interpreta `t->suma` como el promedio global y guarda los cuadrados en `t->suma_cuad`; después `reducir_varianza` suma esos cuadrados y divide entre `n`. El truco evita pasar un segundo argumento y, sobre todo, evita que los hilos lean una variable compartida mientras otros la escriben.
+La varianza necesita la media de **todo** el arreglo, no la de un rango. `main` calcula `par.promedio` con `reducir_suma` (línea 531) y, antes de lanzar la fase de varianza, copia ese valor en `tareas[i].suma` para todos los hilos (líneas 538-539). `trabajar_varianza` interpreta `t->suma` como el promedio global y guarda los cuadrados en `t->suma_cuad`; después `reducir_varianza` suma esos cuadrados y divide entre `n`. El truco evita pasar un segundo argumento y, sobre todo, evita que los hilos lean una variable compartida mientras otros la escriben.
 
 ### 5.14 Medición de tiempos
 
@@ -935,7 +949,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** leer el instante actual de un reloj del sistema con resolución de nanosegundos.
 - **Parámetros:** `clockid_t id` — identificador del reloj, aquí `CLOCK_MONOTONIC`; `struct timespec *tp` — destino con los campos `tv_sec` y `tv_nsec`.
 - **Valor de retorno:** `int` — `0` si tiene exito y `-1` en caso de error.
-- **Uso concreto:** línea 106, dentro de `ahora()`; se comprueba el retorno y se convierten segundos y nanosegundos a `double`.
+- **Uso concreto:** línea 161, dentro de `ahora()`; se comprueba el retorno y se convierten segundos y nanosegundos a `double`.
 
 #### `closedir()`
 
@@ -943,7 +957,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** cerrar el directorio abierto con `opendir` y liberar su descriptor.
 - **Parámetros:** `DIR *dirp` — directorio abierto.
 - **Valor de retorno:** `int` — `0` si se cierra correctamente, `-1` si falla; se ignora.
-- **Uso concreto:** línea 99, al final de `nucleos_fisicos()`, cuando ya se recorrió todo `/sys/devices/system/cpu`.
+- **Uso concreto:** línea 153, al final de `nucleos_fisicos()`, cuando ya se recorrió todo `/sys/devices/system/cpu`.
 
 #### `fclose()`
 
@@ -951,7 +965,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** cerrar un flujo de archivo abierto con `fopen`.
 - **Parámetros:** `FILE *stream` — flujo a cerrar.
 - **Valor de retorno:** `int` — `0` si se cierra correctamente, `EOF` si falla; se ignora.
-- **Uso concreto:** línea 89 de `nucleos_fisicos()`, después de leer con `fscanf` el `core_id` de una CPU lógica.
+- **Uso concreto:** línea 142 de `nucleos_fisicos()`, después de leer con `fscanf` el `core_id` de una CPU lógica.
 
 #### `fopen()`
 
@@ -959,7 +973,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** abrir un archivo en modo lectura y devolver un descriptor de flujo.
 - **Parámetros:** `const char *pathname` — ruta a abrir, aquí `<raiz>/cpu<N>/topology/core_id`; `const char *mode` — modo, aquí `"r"`.
 - **Valor de retorno:** `FILE *` — flujo de lectura, o `NULL` si no se pudo abrir.
-- **Uso concreto:** línea 84 de `nucleos_fisicos()`: si `fopen` devuelve `NULL` (por ejemplo, si esa CPU no expone `topology`), el bucle hace `continue` y esa CPU se descarta.
+- **Uso concreto:** línea 137 de `nucleos_fisicos()`: si `fopen` devuelve `NULL` (por ejemplo, si esa CPU no expone `topology`), el bucle hace `continue` y esa CPU se descarta.
 
 #### `fprintf()`
 
@@ -967,7 +981,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** escribir texto formateado en un flujo arbitrario, aquí la salida de error estandar.
 - **Parámetros:** `FILE *flujo` (`stderr`), `const char *formato` y los argumentos que consume el formato.
 - **Valor de retorno:** `int` — número de caracteres escritos, o negativo si falla; se ignora.
-- **Uso concreto:** líneas 112-116 en `uso()` y líneas 396, 401, 407 y 414 de `main` para los mensajes de error.
+- **Uso concreto:** líneas 167-171 en `uso()` y líneas 451, 456, 462 y 469 de `main` para los mensajes de error.
 
 #### `free()`
 
@@ -975,7 +989,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** devolver al asignador la memoria reservada dinamicamente.
 - **Parámetros:** `void *puntero` — bloque a liberar, aquí `datos`.
 - **Valor de retorno:** `void`.
-- **Uso concreto:** línea 512, al final de `main`, después de haber impreso todos los resultados.
+- **Uso concreto:** línea 567, al final de `main`, después de haber impreso todos los resultados.
 
 #### `fscanf()`
 
@@ -983,7 +997,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** leer datos de un flujo y convertirlos segun un formato, indicando cuantos elementos se leyeron.
 - **Parámetros:** `FILE *stream` — flujo abierto con `fopen`; `const char *format` — aquí `"%ld"`; `long *valor` — destino del `core_id`.
 - **Valor de retorno:** `int` — número de elementos convertidos (`1` si se leyo uno), o `EOF`/cero si falla.
-- **Uso concreto:** línea 87 de `nucleos_fisicos()`: si `fscanf` no devuelve `1`, se usa el índice de la CPU como `core_id` alternativo para no perderla.
+- **Uso concreto:** línea 140 de `nucleos_fisicos()`: si `fscanf` no devuelve `1`, se usa el índice de la CPU como `core_id` alternativo para no perderla.
 
 #### `malloc()`
 
@@ -991,7 +1005,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** reservar un bloque contiguo de memoria de `n` bytes para el arreglo de edades.
 - **Parámetros:** `size_t tamano` — número de bytes, aquí `n * sizeof(*datos)`.
 - **Valor de retorno:** `void *` — puntero al bloque, convertible a `uint8_t *`, o `NULL` si falla.
-- **Uso concreto:** línea 418 de `main`; el resultado se comprueba en la línea 419 antes de seguir.
+- **Uso concreto:** línea 473 de `main`; el resultado se comprueba en la línea 474 antes de seguir.
 
 #### `memset()`
 
@@ -999,7 +1013,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** rellenar un bloque de memoria con un byte constante, usado aquí para poner contadores a cero.
 - **Parámetros:** `void *destino` — histograma; `int valor` — `0`; `size_t longitud` — `sizeof` del histograma.
 - **Valor de retorno:** `void *` — el mismo `destino`; se ignora.
-- **Uso concreto:** líneas 156 y 190 (histogramas secuenciales), 215 (histograma de cada hilo) y 276 (histograma reducido).
+- **Uso concreto:** líneas 211 y 245 (histogramas secuenciales), 270 (histograma de cada hilo) y 331 (histograma reducido).
 
 #### `opendir()`
 
@@ -1007,7 +1021,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** abrir un directorio y devolver un descriptor para recorrer sus entradas.
 - **Parámetros:** `const char *name` — ruta del directorio, aquí `"/sys/devices/system/cpu"`.
 - **Valor de retorno:** `DIR *` — descriptor del directorio, o `NULL` si no se pudo abrir.
-- **Uso concreto:** línea 68 de `nucleos_fisicos()`: si el sysfs no está disponible (por ejemplo, en otro sistema operativo) devuelve `NULL` y la función retorna `0`, de modo que el programa omite la línea de núcleos físicos sin fallar.
+- **Uso concreto:** línea 119 de `nucleos_fisicos()`: si el sysfs no está disponible (por ejemplo, en otro sistema operativo) devuelve `NULL` y la función retorna `0`, de modo que el programa omite la línea de núcleos físicos sin fallar.
 
 #### `perror()`
 
@@ -1015,7 +1029,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** imprimir en `stderr` un mensaje seguido de la descripción del error actual de `errno`.
 - **Parámetros:** `const char *mensaje` — texto previo, aquí `"malloc"`.
 - **Valor de retorno:** `void`.
-- **Uso concreto:** línea 420: informa de que la reserva del arreglo fallo y después `main` devuelve `1`.
+- **Uso concreto:** línea 475: informa de que la reserva del arreglo fallo y después `main` devuelve `1`.
 
 #### `printf()`
 
@@ -1023,7 +1037,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** escribir texto formateado en la salida estandar.
 - **Parámetros:** `const char *formato` y los argumentos de cada especificador (`%d`, `%zu`, `%llu`, `%s`, `%f`, `%Lf`).
 - **Valor de retorno:** `int` — número de caracteres escritos; se ignora.
-- **Uso concreto:** líneas 345-354 de `imprimir_tiempos`; líneas 425-438, 443, 453-458, 494-499, 501 y 503-510 de `main`.
+- **Uso concreto:** líneas 400-409 de `imprimir_tiempos`; líneas 480-493, 498, 508-513, 549-554, 556 y 558-565 de `main`.
 
 #### `pthread_create()`
 
@@ -1031,7 +1045,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** crear un nuevo hilo que empieza ejecutando una función.
 - **Parámetros:** `pthread_t *hilo` — identificador de salida; `const pthread_attr_t *attr` — atributos, aquí `NULL`; `void *(*start)(void *)` — rutina; `void *arg` — argumento, aquí `&tareas[i]`.
 - **Valor de retorno:** `int` — `0` si se crea, o un código de error.
-- **Uso concreto:** líneas 262 y 264 de `ejecutar_fase`: segun la fase lanza `trabajar_varianza` o `trabajar`.
+- **Uso concreto:** líneas 317 y 319 de `ejecutar_fase`: segun la fase lanza `trabajar_varianza` o `trabajar`.
 
 #### `pthread_join()`
 
@@ -1039,7 +1053,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** esperar a que un hilo termine antes de continuar.
 - **Parámetros:** `pthread_t hilo` — hilo a esperar; `void **retval` — valor de retorno, aquí `NULL` porque no interesa.
 - **Valor de retorno:** `int` — `0` si tiene exito, o un código de error.
-- **Uso concreto:** línea 267 de `ejecutar_fase`; después de unir cada hilo se copia `tareas[i].tiempo` a la tabla.
+- **Uso concreto:** línea 322 de `ejecutar_fase`; después de unir cada hilo se copia `tareas[i].tiempo` a la tabla.
 
 #### `rand()`
 
@@ -1047,7 +1061,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** devolver el siguiente número pseudoaleatorio de la secuencia.
 - **Parámetros:** ninguno.
 - **Valor de retorno:** `int` no negativo entre `0` y `RAND_MAX`.
-- **Uso concreto:** línea 137: `rand() % (EDAD_MAX - EDAD_MIN + 1) + EDAD_MIN` genera edades de 1 a 100.
+- **Uso concreto:** línea 192: `rand() % (EDAD_MAX - EDAD_MIN + 1) + EDAD_MIN` genera edades de 1 a 100.
 
 #### `readdir()`
 
@@ -1055,7 +1069,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** devolver la siguiente entrada de un directorio abierto con `opendir`.
 - **Parámetros:** `DIR *dirp` — directorio abierto.
 - **Valor de retorno:** `struct dirent *` — entrada leída (`d_name` con el nombre), o `NULL` al final del directorio.
-- **Uso concreto:** línea 72 de `nucleos_fisicos()`: recorre `/sys/devices/system/cpu` y se queda solo con las entradas cuyo nombre empieza por `cpu` y termina en dígitos.
+- **Uso concreto:** línea 123 de `nucleos_fisicos()`: recorre `/sys/devices/system/cpu` y se queda solo con las entradas cuyo nombre empieza por `cpu` y termina en dígitos.
 
 #### `srand()`
 
@@ -1063,7 +1077,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** inicializar la semilla de la secuencia pseudoaleatoria.
 - **Parámetros:** `unsigned int semilla` — aquí `(unsigned)time(NULL)`.
 - **Valor de retorno:** `void`.
-- **Uso concreto:** línea 424 de `main`, una sola vez y antes de `generar_edades`, para que secuencial y paralelo usen el mismo arreglo.
+- **Uso concreto:** línea 479 de `main`, una sola vez y antes de `generar_edades`, para que secuencial y paralelo usen el mismo arreglo.
 
 #### `snprintf()`
 
@@ -1071,7 +1085,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** escribir texto formateado en un buffer de tamaño limitado, sin desbordarlo.
 - **Parámetros:** `char *str` — buffer destino (`ruta`, de 256 bytes); `size_t size` — tamaño del buffer; `const char *format` — aquí `"%s/cpu%d/topology/core_id"`; los argumentos `raiz` y `cpu`.
 - **Valor de retorno:** `int` — número de caracteres que se habrian escrito, sin contar el terminador; se ignora.
-- **Uso concreto:** linea 83 de `nucleos_fisicos()`: construye la ruta del archivo `core_id` de cada CPU lógica.
+- **Uso concreto:** linea 136 de `nucleos_fisicos()`: construye la ruta del archivo `core_id` de cada CPU lógica.
 
 #### `strncmp()`
 
@@ -1079,7 +1093,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** comparar los primeros `n` caracteres de dos cadenas.
 - **Parámetros:** `const char *s1` — `entrada->d_name`; `const char *s2` — `"cpu"`; `size_t n` — `3`.
 - **Valor de retorno:** `int` — `0` si los tres primeros caracteres coinciden, distinto de `0` si no.
-- **Uso concreto:** linea 77 de `nucleos_fisicos()`: descarta las entradas que no empiezan por `cpu` (`cpuidle`, `cpufreq`, `cpuset`...).
+- **Uso concreto:** linea 129 de `nucleos_fisicos()`: descarta las entradas que no empiezan por `cpu` (`cpuidle`, `cpufreq`, `cpuset`...).
 
 #### `strtol()`
 
@@ -1087,7 +1101,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** convertir el inicio de una cadena decimal en `long` e indicar donde termino la conversion.
 - **Parámetros:** `const char *nptr` — `entrada->d_name + 3`; `char **endptr` — `&fin`; `int base` — `10`.
 - **Valor de retorno:** `long` — valor convertido (el índice de la CPU).
-- **Uso concreto:** linea 79 de `nucleos_fisicos()`: extrae el número de CPU del nombre de la entrada; la línea 80 descarta las entradas cuyo sufijo no es puramente numérico (`cpufreq`).
+- **Uso concreto:** linea 131 de `nucleos_fisicos()`: extrae el número de CPU del nombre de la entrada; la línea 132 descarta las entradas cuyo sufijo no es puramente numérico (`cpufreq`).
 
 #### `strtoull()`
 
@@ -1095,7 +1109,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** convertir una cadena a `unsigned long long` indicando donde termino la conversion.
 - **Parámetros:** `const char *texto`, `char **fin` (`&fin`) e `int base` (`10`).
 - **Valor de retorno:** `unsigned long long` — valor convertido; `fin` permite detectar caracteres sobrantes.
-- **Uso concreto:** línea 124 de `leer_numero`, que valida consumo completo, positividad y que quepa en `size_t`.
+- **Uso concreto:** línea 179 de `leer_numero`, que valida consumo completo, positividad y que quepa en `size_t`.
 
 #### `sysconf()`
 
@@ -1103,7 +1117,7 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** consultar valores de configuración del sistema en tiempo de ejecución.
 - **Parámetros:** `int name` — propiedad solicitada, aquí `_SC_NPROCESSORS_ONLN`.
 - **Valor de retorno:** `long` — valor de la propiedad, o `-1` si falla.
-- **Uso concreto:** líneas 385 y 429 de `main`: fija el número de hilos a las CPU lógicas disponibles (con límite inferior 1 y superior `MAX_HILOS` = 16) e imprime el total de CPU lógicas. Importante: devuelve **CPU lógicas**, no núcleos físicos; por eso el programa llama además a `nucleos_fisicos()`.
+- **Uso concreto:** líneas 440 y 484 de `main`: fija el número de hilos a las CPU lógicas disponibles (con límite inferior 1 y superior `MAX_HILOS` = 16) e imprime el total de CPU lógicas. Importante: devuelve **CPU lógicas**, no núcleos físicos; por eso el programa llama además a `nucleos_fisicos()`.
 
 #### `time()`
 
@@ -1111,33 +1125,33 @@ La lista se obtuvo del código fuente eliminando comentarios y cadenas. Hay **23
 - **Propósito:** devolver la hora actual del sistema en segundos desde el epoch.
 - **Parámetros:** `time_t *tip` — destino opcional; aquí `NULL` porque solo interesa el retorno.
 - **Valor de retorno:** `time_t` — segundos transcurridos, o `-1` en caso de error.
-- **Uso concreto:** línea 424: `(unsigned)time(NULL)` entrega la semilla de `srand`; no se usa para medir duraciones.
+- **Uso concreto:** línea 479: `(unsigned)time(NULL)` entrega la semilla de `srand`; no se usa para medir duraciones.
 
 Ademas aparecen `sizeof` y los tipos `size_t`, `uint8_t`, `uint64_t`, `struct timespec`, `pthread_t`, `DIR`, `struct dirent` y `Histograma`; son operadores, tipos o estructuras propias, detallados en las secciones 5.1 a 5.3.
 
 ### 5.22 Funciones auxiliares (propias) — resumen
 
-- `nucleos_fisicos()` (líneas 59-101) — contar los núcleos físicos del equipo leyendo `topology/core_id` de cada CPU lógica del sysfs.
-- `ahora()` (líneas 104-109) — obtener el instante actual del reloj monotónico en segundos como número de punto flotante.
-- `uso()` (líneas 111-117) — imprimir en `stderr` la ayuda de invocacion del programa.
-- `leer_numero()` (líneas 120-130) — convertir una cadena decimal en un `size_t` positivo con validación estricta.
-- `generar_edades()` (líneas 133-138) — llenar el arreglo con edades aleatorias uniformes entre 1 y 100.
-- `promedio_secuencial()` (líneas 142-149) — calcular la media aritmetica de las edades en una sola pasada.
-- `moda_secuencial()` (líneas 151-167) — encontrar la edad mas frecuente mediante un histograma de 101 contadores.
-- `varianza_secuencial()` (líneas 169-179) — calcular la varianza poblacional como promedio de las diferencias al cuadrado respecto de la media.
-- `mediana_secuencial()` (líneas 181-203) — obtener la mediana acumulando el histograma hasta las posiciones centrales.
-- `trabajar()` (líneas 208-235) — cuerpo generico de los hilos de las fases de promedio, moda y mediana.
-- `trabajar_varianza()` (líneas 238-251) — cuerpo especifico de los hilos de la fase de varianza.
-- `ejecutar_fase()` (líneas 254-270) — lanzar `nhilos` hilos para una fase, esperar a todos y guardar el tiempo de cada uno.
-- `reducir_histograma()` (líneas 273-281) — sumar los histogramas parciales de todos los hilos en un histograma global de 101 contadores.
-- `reducir_suma()` (líneas 283-290) — sumar las contribuciones parciales y dividir entre `n` para obtener el promedio global.
-- `reducir_varianza()` (líneas 292-299) — sumar las sumas de cuadrados parciales y dividir entre `n`.
-- `reducir_moda()` (líneas 301-313) — buscar la edad con la frecuencia maxima dentro del histograma ya reducido.
-- `reducir_mediana()` (líneas 315-333) — localizar los dos valores centrales recorriendo el histograma acumulado.
-- `frecuencia_de_moda()` (líneas 336-338) — consultar cuantas veces aparece la moda en el histograma reducido.
-- `imprimir_tiempos()` (líneas 341-356) — mostrar la tabla de tiempos de cada hilo en cada una de las cuatro fases.
-- `coinciden()` (líneas 359-369) — comparar los resultados secuencial y paralelo con una tolerancia numerica.
-- `main()` (líneas 371-514) — punto de entrada: configurar, validar, generar, calcular en las dos versiones, medir, comparar y liberar.
+- `nucleos_fisicos()` (líneas 109-155) — contar los núcleos físicos del equipo leyendo `topology/core_id` de cada CPU lógica del sysfs.
+- `ahora()` (líneas 158-164) — obtener el instante actual del reloj monotónico en segundos como número de punto flotante.
+- `uso()` (líneas 166-172) — imprimir en `stderr` la ayuda de invocacion del programa.
+- `leer_numero()` (líneas 175-185) — convertir una cadena decimal en un `size_t` positivo con validación estricta.
+- `generar_edades()` (líneas 188-193) — llenar el arreglo con edades aleatorias uniformes entre 1 y 100.
+- `promedio_secuencial()` (líneas 197-204) — calcular la media aritmetica de las edades en una sola pasada.
+- `moda_secuencial()` (líneas 206-222) — encontrar la edad mas frecuente mediante un histograma de 101 contadores.
+- `varianza_secuencial()` (líneas 224-234) — calcular la varianza poblacional como promedio de las diferencias al cuadrado respecto de la media.
+- `mediana_secuencial()` (líneas 236-258) — obtener la mediana acumulando el histograma hasta las posiciones centrales.
+- `trabajar()` (líneas 263-290) — cuerpo generico de los hilos de las fases de promedio, moda y mediana.
+- `trabajar_varianza()` (líneas 293-306) — cuerpo especifico de los hilos de la fase de varianza.
+- `ejecutar_fase()` (líneas 309-325) — lanzar `nhilos` hilos para una fase, esperar a todos y guardar el tiempo de cada uno.
+- `reducir_histograma()` (líneas 328-336) — sumar los histogramas parciales de todos los hilos en un histograma global de 101 contadores.
+- `reducir_suma()` (líneas 338-345) — sumar las contribuciones parciales y dividir entre `n` para obtener el promedio global.
+- `reducir_varianza()` (líneas 347-354) — sumar las sumas de cuadrados parciales y dividir entre `n`.
+- `reducir_moda()` (líneas 356-368) — buscar la edad con la frecuencia maxima dentro del histograma ya reducido.
+- `reducir_mediana()` (líneas 370-388) — localizar los dos valores centrales recorriendo el histograma acumulado.
+- `frecuencia_de_moda()` (líneas 391-393) — consultar cuantas veces aparece la moda en el histograma reducido.
+- `imprimir_tiempos()` (líneas 396-411) — mostrar la tabla de tiempos de cada hilo en cada una de las cuatro fases.
+- `coinciden()` (líneas 414-424) — comparar los resultados secuencial y paralelo con una tolerancia numerica.
+- `main()` (líneas 426-569) — punto de entrada: configurar, validar, generar, calcular en las dos versiones, medir, comparar y liberar.
 
 ## 6. Diagramas de flujo
 
@@ -1380,16 +1394,16 @@ La última invocacion debe ser rechazada porque `MAX_HILOS` es 16. Con muestras 
 
 | Requisito | Cumplimiento |
 |-----------|--------------|
-| Generar 130 millones de edades | `N_DEFECTO = 130000000ULL` y `generar_edades()` (líneas 133-138). |
+| Generar 130 millones de edades | `N_DEFECTO = 130000000ULL` y `generar_edades()` (líneas 188-193). |
 | Calcular promedio, moda, varianza y mediana | Cuatro funciones secuenciales y sus equivalentes paralelos con reducciones. |
 | Usar hilos para el mismo cálculo | `pthread_create` en `ejecutar_fase`; 16 hilos por fase en el equipo de prueba. |
-| Dividir el trabajo entre núcleos | Rangos contiguos calculados en las líneas 461-471; `sysconf(_SC_NPROCESSORS_ONLN)` fija el número de hilos (CPU lógicas) y `nucleos_fisicos()` informa de los 8 núcleos físicos. |
+| Dividir el trabajo entre núcleos | Rangos contiguos calculados en las líneas 516-526; `sysconf(_SC_NPROCESSORS_ONLN)` fija el número de hilos (CPU lógicas) y `nucleos_fisicos()` informa de los 8 núcleos físicos. |
 | Reducir histogramas parciales | `reducir_histograma()` para moda y mediana; `reducir_suma()` y `reducir_varianza()` para el resto. |
 | Mostrar el tiempo de cada hilo o núcleo | `imprimir_tiempos()` imprime cuatro columnas por cada uno de los 16 hilos. |
 | Mostrar tiempo total y comparación | `t_sec`, `t_par` y la aceleración `t_sec / t_par` se imprimen al final. |
 | Verificar que los resultados coinciden | `coinciden()` compara las cinco magnitudes y el programa imprime `coinciden` o `difieren`. |
 | Compilar con pthreads | `gcc -O2 -Wall -Wextra -pthread` sin errores ni advertencias. |
-| Reportar la topología real del equipo | `nucleos_fisicos()` (líneas 59-101) lee `topology/core_id` del sysfs e imprime `Nucleos fisicos : 8 (SMT x2)` junto a `CPU logicas : 16`. |
+| Reportar la topología real del equipo | `nucleos_fisicos()` (líneas 109-155) lee `topology/core_id` del sysfs e imprime `Nucleos fisicos : 8 (SMT x2)` junto a `CPU logicas : 16`. |
 
 ## 9. Conceptos clave para la defensa
 

@@ -1,5 +1,5 @@
 # Código del Programa 9: un hilo por núcleo y una métrica por hilo
-Código completo y documentación de funciones de `programs/program-9.c` (524 líneas). El programa genera edades, calcula cuatro métricas en secuencial y las reparte entre cuatro hilos. Cada hilo se fija a una **CPU lógica** y el programa comprueba en qué **núcleo físico** terminó realmente, leyendo `core_id` de `/sys/devices/system/cpu` (el equipo de prueba tiene 16 CPU lógicas y 8 núcleos físicos con SMT x2).
+Código completo y documentación de funciones de `programs/program-9.c` (571 líneas). El programa genera edades, calcula cuatro métricas en secuencial y las reparte entre cuatro hilos. Cada hilo se fija a una **CPU lógica** y el programa comprueba en qué **núcleo físico** terminó realmente, leyendo `core_id` de `/sys/devices/system/cpu` (el equipo de prueba tiene 16 CPU lógicas y 8 núcleos físicos con SMT x2).
 
 ## 1. Código completo
 ```c
@@ -173,360 +173,407 @@ Código completo y documentación de funciones de `programs/program-9.c` (524 l�
  168 | /* -------------------------- parte paralela --------------------------- */
  169 | 
  170 | /*
- 171 |  * Devuelve el indice del nucleo FISICO de una CPU logica, leyendo
- 172 |  * /sys/devices/system/cpu/cpuN/topology/core_id. Con SMT, las CPUs logicas
- 173 |  * 0..n-1 pueden ser hermanas de un mismo nucleo fisico; este dato permite
- 174 |  * comprobar que cada hilo quedo en un nucleo fisico distinto.
- 175 |  * Devuelve -1 si el sysfs no esta disponible.
- 176 |  */
- 177 | static int nucleo_fisico_de(int cpu_logica) {
- 178 |     char ruta[256];
- 179 |     int valor = -1;
- 180 |     FILE *f;
- 181 | 
- 182 |     snprintf(ruta, sizeof(ruta), "/sys/devices/system/cpu/cpu%d/topology/core_id",
- 183 |              cpu_logica);
- 184 |     f = fopen(ruta, "r");
- 185 |     if (f == NULL)
- 186 |         return -1;
- 187 |     if (fscanf(f, "%d", &valor) != 1)
- 188 |         valor = -1;
- 189 |     fclose(f);
- 190 |     return valor;
- 191 | }
- 192 | 
- 193 | /*
- 194 |  * Cuenta los nucleos fisicos del equipo leyendo el core_id de cada CPU de
- 195 |  * /sys/devices/system/cpu. Devuelve 0 si el sysfs no esta disponible.
- 196 |  */
- 197 | static int nucleos_fisicos(void) {
- 198 |     static const char *raiz = "/sys/devices/system/cpu";
- 199 |     char ruta[256];
- 200 |     int ids[CPU_SETSIZE];
- 201 |     int unicos = 0;
- 202 |     int j;
- 203 |     DIR *dir;
- 204 |     struct dirent *entrada;
- 205 | 
- 206 |     dir = opendir(raiz);
- 207 |     if (dir == NULL)
- 208 |         return 0;
- 209 | 
- 210 |     while ((entrada = readdir(dir)) != NULL && unicos < (int)(sizeof(ids) / sizeof(ids[0]))) {
- 211 |         char *fin;
- 212 |         long valor;
- 213 |         int cpu;
- 214 | 
- 215 |         if (strncmp(entrada->d_name, "cpu", 3) != 0)
- 216 |             continue;
- 217 |         cpu = (int)strtol(entrada->d_name + 3, &fin, 10);
- 218 |         if (fin == entrada->d_name + 3 || *fin != '\0')
- 219 |             continue;
- 220 | 
- 221 |         snprintf(ruta, sizeof(ruta), "%s/cpu%d/topology/core_id", raiz, cpu);
- 222 |         int fisico = nucleo_fisico_de(cpu);
- 223 |         valor = (fisico >= 0) ? fisico : cpu;
- 224 | 
- 225 |         for (j = 0; j < unicos; j++) {
- 226 |             if (ids[j] == (int)valor)
- 227 |                 break;
- 228 |         }
- 229 |         if (j == unicos)
- 230 |             ids[unicos++] = (int)valor;
- 231 |     }
- 232 |     closedir(dir);
- 233 |     return unicos;
- 234 | }
- 235 | 
- 236 | /*
- 237 |  * Cada hilo calcula una sola metrica sobre todos los datos.
- 238 |  * Antes de trabajar se fija al nucleo indicado con pthread_setaffinity_np.
- 239 |  */
- 240 | static void *hilo_metrica(void *arg) {
- 241 |     Tarea *t = (Tarea *)arg;
- 242 |     cpu_set_t cpuset;
- 243 |     size_t i;
- 244 |     double inicio;
- 245 | 
- 246 |     CPU_ZERO(&cpuset);
- 247 |     CPU_SET(t->nucleo, &cpuset);
- 248 |     if (pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset) != 0)
- 249 |         fprintf(stderr, "Aviso: no se pudo fijar el hilo %d al nucleo %d\n",
- 250 |                 t->id, t->nucleo);
- 251 |     t->nucleo_real = sched_getcpu();
- 252 |     t->nucleo_fisico = nucleo_fisico_de(t->nucleo_real);
- 253 | 
- 254 |     inicio = ahora();
- 255 |     t->suma = 0;
- 256 |     t->suma_cuad = 0.0L;
- 257 |     memset(t->histo, 0, sizeof(t->histo));
- 258 | 
- 259 |     for (i = 0; i < t->n; i++) {
- 260 |         uint8_t edad = t->datos[i];
- 261 | 
- 262 |         switch (t->metrica) {
- 263 |             case MET_PROMEDIO:
- 264 |                 t->suma += edad;
- 265 |                 break;
- 266 |             case MET_MODA:
- 267 |             case MET_MEDIANA:
- 268 |                 t->histo[edad]++;
- 269 |                 break;
- 270 |             case MET_VARIANZA: {
- 271 |                 long double d = (long double)edad - t->promedio_base;
- 272 |                 t->suma_cuad += d * d;
- 273 |                 break;
- 274 |             }
- 275 |             default:
- 276 |                 break;
- 277 |         }
+ 171 |  * ============================================================================
+ 172 |  *  NUCLEO FISICO DE UNA CPU LOGICA
+ 173 |  * ============================================================================
+ 174 |  *
+ 175 |  * sched_getcpu() devuelve la CPU LOGICA en la que se esta ejecutando el
+ 176 |  * hilo, no el nucleo fisico. Con SMT (Simultaneous Multi-Threading) dos CPU
+ 177 |  * logicas pueden pertenecer al MISMO nucleo fisico, de modo que "el hilo 0 y
+ 178 |  * el hilo 8" estan en un solo nucleo de hardware.
+ 179 |  *
+ 180 |  * En Linux la topologia se publica en sysfs:
+ 181 |  *
+ 182 |  *     /sys/devices/system/cpu/cpuN/topology/core_id
+ 183 |  *
+ 184 |  * donde N es el indice de la CPU LOGICA y el contenido es el indice del
+ 185 |  * nucleo FISICO. Ejemplo en este equipo (8 nucleos, SMT x2):
+ 186 |  *
+ 187 |  *     cpu0  -> core_id 0        (y su hermano SMT es la cpu8)
+ 188 |  *     cpu8  -> core_id 0
+ 189 |  *     cpu15 -> core_id 7
+ 190 |  *
+ 191 |  * Con este dato el programa puede demostrar que los cuatro hilos fijados
+ 192 |  * (CPU logicas 0..3) quedaron en cuatro nucleos FISICOS distintos y no en
+ 193 |  * hermanos SMT del mismo.
+ 194 |  *
+ 195 |  * Valor de retorno
+ 196 |  * ----------------
+ 197 |  *   >= 0  indice del nucleo fisico.
+ 198 |  *   = -1  no se pudo determinar (sysfs ausente o la CPU no expone topologia).
+ 199 |  */
+ 200 | static int nucleo_fisico_de(int cpu_logica) {
+ 201 |     char ruta[256];
+ 202 |     int valor = -1;
+ 203 |     FILE *f;
+ 204 | 
+ 205 |     snprintf(ruta, sizeof(ruta), "/sys/devices/system/cpu/cpu%d/topology/core_id",
+ 206 |              cpu_logica);
+ 207 |     f = fopen(ruta, "r");
+ 208 |     if (f == NULL)
+ 209 |         return -1;
+ 210 |     if (fscanf(f, "%d", &valor) != 1)
+ 211 |         valor = -1;
+ 212 |     fclose(f);
+ 213 |     return valor;
+ 214 | }
+ 215 | 
+ 216 | /*
+ 217 |  * ============================================================================
+ 218 |  *  CUANTOS NUCLEOS FISICOS TIENE EL EQUIPO
+ 219 |  * ============================================================================
+ 220 |  *
+ 221 |  * sysconf(_SC_NPROCESSORS_ONLN) devuelve las CPU LOGICAS disponibles (16 en
+ 222 |  * este equipo), que no son los nucleos fisicos (8): con SMT cada nucleo
+ 223 |  * publica dos hilos de hardware.
+ 224 |  *
+ 225 |  * Para obtener los nucleos reales se recorre /sys/devices/system/cpu y se lee
+ 226 |  * el core_id de cada CPU logica; contando los valores DISTINTOS se obtiene el
+ 227 |  * numero de nucleos fisicos.
+ 228 |  *
+ 229 |  * Pasos:
+ 230 |  *  1. opendir() sobre /sys/devices/system/cpu.
+ 231 |  *  2. readdir() y filtro de las entradas "cpu" + digitos (cpu0, cpu1, ...).
+ 232 |  *     Se descartan cpufreq, cpuidle y demas.
+ 233 |  *  3. strtol() valida que tras "cpu" solo haya digitos.
+ 234 |  *  4. Se lee topology/core_id de esa CPU (nucleo_fisico_de()).
+ 235 |  *  5. Si la CPU no expone core_id, se usa su propio indice como valor unico
+ 236 |  *     (caso conservador: se cuentan como nucleos distintos).
+ 237 |  *  6. Se cuentan los valores distintos (comparacion lineal: son pocas CPUs).
+ 238 |  *
+ 239 |  * Devuelve 0 si el sysfs no esta disponible; en ese caso el programa no
+ 240 |  * muestra el dato en lugar de suponer un numero.
+ 241 |  */
+ 242 | static int nucleos_fisicos(void) {
+ 243 |     static const char *raiz = "/sys/devices/system/cpu";
+ 244 |     char ruta[256];
+ 245 |     int ids[CPU_SETSIZE];
+ 246 |     int unicos = 0;
+ 247 |     int j;
+ 248 |     DIR *dir;
+ 249 |     struct dirent *entrada;
+ 250 | 
+ 251 |     dir = opendir(raiz);
+ 252 |     if (dir == NULL)
+ 253 |         return 0;
+ 254 | 
+ 255 |     while ((entrada = readdir(dir)) != NULL && unicos < (int)(sizeof(ids) / sizeof(ids[0]))) {
+ 256 |         char *fin;
+ 257 |         long valor;
+ 258 |         int cpu;
+ 259 | 
+ 260 |         /* Solo las entradas "cpu" + digitos. */
+ 261 |         if (strncmp(entrada->d_name, "cpu", 3) != 0)
+ 262 |             continue;
+ 263 |         cpu = (int)strtol(entrada->d_name + 3, &fin, 10);
+ 264 |         if (fin == entrada->d_name + 3 || *fin != '\0')
+ 265 |             continue;
+ 266 | 
+ 267 |         /* Nucleo fisico de esta CPU logica (si el sysfs lo publica). */
+ 268 |         snprintf(ruta, sizeof(ruta), "%s/cpu%d/topology/core_id", raiz, cpu);
+ 269 |         int fisico = nucleo_fisico_de(cpu);
+ 270 |         valor = (fisico >= 0) ? fisico : cpu;
+ 271 | 
+ 272 |         for (j = 0; j < unicos; j++) {
+ 273 |             if (ids[j] == (int)valor)
+ 274 |                 break;
+ 275 |         }
+ 276 |         if (j == unicos)
+ 277 |             ids[unicos++] = (int)valor;
  278 |     }
- 279 | 
- 280 |     /* El resultado final se calcula en main durante la reduccion */
- 281 |     t->tiempo = ahora() - inicio;
- 282 |     return NULL;
- 283 | }
- 284 | 
- 285 | /* Reduce los resultados parciales de los cuatro hilos en main */
- 286 | static void reducir_resultados(Tarea tareas[NUM_METRICAS], size_t n,
- 287 |                                Resultados *par) {
- 288 |     size_t histo[NUM_EDADES];
- 289 |     size_t acumulado = 0;
- 290 |     size_t objetivo1 = (n + 1) / 2;
- 291 |     size_t objetivo2 = (n + 2) / 2;
- 292 |     size_t frecuencia = 0;
- 293 |     size_t i;
- 294 |     long double v1 = -1.0L;
- 295 |     long double v2 = -1.0L;
- 296 | 
- 297 |     memset(histo, 0, sizeof(histo));
- 298 |     memset(par, 0, sizeof(*par));
- 299 | 
- 300 |     par->promedio = (long double)tareas[MET_PROMEDIO].suma / (long double)n;
- 301 |     par->varianza = tareas[MET_VARIANZA].suma_cuad / (long double)n;
- 302 | 
- 303 |     /*
- 304 |      * Los hilos de moda y mediana recorren todos los datos y construyen
- 305 |      * cada uno su histograma completo. main toma el del hilo de la moda
- 306 |      * como histograma reducido; el otro es una copia redundante.
- 307 |      */
- 308 |     memcpy(histo, tareas[MET_MODA].histo, sizeof(histo));
- 309 | 
- 310 |     /* La moda recorre el histograma completo; en empate gana la menor edad */
- 311 |     for (i = EDAD_MIN; i <= EDAD_MAX; i++) {
- 312 |         if (histo[i] > frecuencia) {
- 313 |             frecuencia = histo[i];
- 314 |             par->moda = i;
- 315 |         }
- 316 |     }
- 317 |     par->frecuencia_moda = frecuencia;
- 318 | 
- 319 |     /* La mediana se detiene al alcanzar la mitad de los datos */
- 320 |     for (i = EDAD_MIN; i <= EDAD_MAX; i++) {
- 321 |         acumulado += histo[i];
- 322 |         if (v1 < 0.0L && acumulado >= objetivo1)
- 323 |             v1 = (long double)i;
- 324 |         if (acumulado >= objetivo2) {
- 325 |             v2 = (long double)i;
- 326 |             break;
- 327 |         }
- 328 |     }
- 329 |     par->mediana = (v1 + v2) / 2.0L;
- 330 | 
- 331 |     /* Valores que se muestran en la tabla de hilos */
- 332 |     tareas[MET_PROMEDIO].resultado = par->promedio;
- 333 |     tareas[MET_MODA].resultado = (long double)par->moda;
- 334 |     tareas[MET_MODA].frecuencia_resultado = par->frecuencia_moda;
- 335 |     tareas[MET_VARIANZA].resultado = par->varianza;
- 336 |     tareas[MET_MEDIANA].resultado = par->mediana;
- 337 | }
- 338 | 
- 339 | /* Compara los resultados secuenciales y paralelos */
- 340 | static int coinciden(const Resultados *a, const Resultados *b) {
- 341 |     long double d1 = a->promedio - b->promedio;
- 342 |     long double d2 = a->varianza - b->varianza;
- 343 |     long double d3 = a->mediana - b->mediana;
- 344 | 
- 345 |     if (d1 < 0.0L) d1 = -d1;
- 346 |     if (d2 < 0.0L) d2 = -d2;
- 347 |     if (d3 < 0.0L) d3 = -d3;
- 348 |     return d1 < 0.000001L && d2 < 0.000001L && d3 < 0.000001L &&
- 349 |            a->moda == b->moda && a->frecuencia_moda == b->frecuencia_moda;
- 350 | }
- 351 | 
- 352 | /* Imprime la tabla de hilos con nucleo asignado, real, resultado y tiempo */
- 353 | static void imprimir_tabla(const Tarea tareas[NUM_METRICAS]) {
- 354 |     char resultado[32];
- 355 |     int i;
+ 279 |     closedir(dir);
+ 280 |     return unicos;
+ 281 | }
+ 282 | 
+ 283 | /*
+ 284 |  * Cada hilo calcula una sola metrica sobre todos los datos.
+ 285 |  * Antes de trabajar se fija al nucleo indicado con pthread_setaffinity_np.
+ 286 |  */
+ 287 | static void *hilo_metrica(void *arg) {
+ 288 |     Tarea *t = (Tarea *)arg;
+ 289 |     cpu_set_t cpuset;
+ 290 |     size_t i;
+ 291 |     double inicio;
+ 292 | 
+ 293 |     CPU_ZERO(&cpuset);
+ 294 |     CPU_SET(t->nucleo, &cpuset);
+ 295 |     if (pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset) != 0)
+ 296 |         fprintf(stderr, "Aviso: no se pudo fijar el hilo %d al nucleo %d\n",
+ 297 |                 t->id, t->nucleo);
+ 298 |     t->nucleo_real = sched_getcpu();
+ 299 |     t->nucleo_fisico = nucleo_fisico_de(t->nucleo_real);
+ 300 | 
+ 301 |     inicio = ahora();
+ 302 |     t->suma = 0;
+ 303 |     t->suma_cuad = 0.0L;
+ 304 |     memset(t->histo, 0, sizeof(t->histo));
+ 305 | 
+ 306 |     for (i = 0; i < t->n; i++) {
+ 307 |         uint8_t edad = t->datos[i];
+ 308 | 
+ 309 |         switch (t->metrica) {
+ 310 |             case MET_PROMEDIO:
+ 311 |                 t->suma += edad;
+ 312 |                 break;
+ 313 |             case MET_MODA:
+ 314 |             case MET_MEDIANA:
+ 315 |                 t->histo[edad]++;
+ 316 |                 break;
+ 317 |             case MET_VARIANZA: {
+ 318 |                 long double d = (long double)edad - t->promedio_base;
+ 319 |                 t->suma_cuad += d * d;
+ 320 |                 break;
+ 321 |             }
+ 322 |             default:
+ 323 |                 break;
+ 324 |         }
+ 325 |     }
+ 326 | 
+ 327 |     /* El resultado final se calcula en main durante la reduccion */
+ 328 |     t->tiempo = ahora() - inicio;
+ 329 |     return NULL;
+ 330 | }
+ 331 | 
+ 332 | /* Reduce los resultados parciales de los cuatro hilos en main */
+ 333 | static void reducir_resultados(Tarea tareas[NUM_METRICAS], size_t n,
+ 334 |                                Resultados *par) {
+ 335 |     size_t histo[NUM_EDADES];
+ 336 |     size_t acumulado = 0;
+ 337 |     size_t objetivo1 = (n + 1) / 2;
+ 338 |     size_t objetivo2 = (n + 2) / 2;
+ 339 |     size_t frecuencia = 0;
+ 340 |     size_t i;
+ 341 |     long double v1 = -1.0L;
+ 342 |     long double v2 = -1.0L;
+ 343 | 
+ 344 |     memset(histo, 0, sizeof(histo));
+ 345 |     memset(par, 0, sizeof(*par));
+ 346 | 
+ 347 |     par->promedio = (long double)tareas[MET_PROMEDIO].suma / (long double)n;
+ 348 |     par->varianza = tareas[MET_VARIANZA].suma_cuad / (long double)n;
+ 349 | 
+ 350 |     /*
+ 351 |      * Los hilos de moda y mediana recorren todos los datos y construyen
+ 352 |      * cada uno su histograma completo. main toma el del hilo de la moda
+ 353 |      * como histograma reducido; el otro es una copia redundante.
+ 354 |      */
+ 355 |     memcpy(histo, tareas[MET_MODA].histo, sizeof(histo));
  356 | 
- 357 |     printf("\n%-6s %-10s %-14s %-11s %-13s %-14s %10s\n",
- 358 |            "Hilo", "Metrica", "CPU logica", "CPU real", "Nucleo fisico",
- 359 |            "Resultado", "Tiempo(s)");
- 360 |     printf("--------------------------------------------------------------------------\n");
- 361 |     for (i = 0; i < NUM_METRICAS; i++) {
- 362 |         if (tareas[i].metrica == MET_MODA)
- 363 |             snprintf(resultado, sizeof(resultado), "%d (f=%zu)",
- 364 |                      (int)tareas[i].resultado, tareas[i].frecuencia_resultado);
- 365 |         else
- 366 |             snprintf(resultado, sizeof(resultado), "%.6Lf", tareas[i].resultado);
- 367 |         if (tareas[i].nucleo_fisico >= 0)
- 368 |             printf("%-6d %-10s %-14d %-11d %-13d %-14s %10.4f\n",
- 369 |                    tareas[i].id, nombre_metrica(tareas[i].metrica),
- 370 |                    tareas[i].nucleo, tareas[i].nucleo_real, tareas[i].nucleo_fisico,
- 371 |                    resultado, tareas[i].tiempo);
- 372 |         else
- 373 |             printf("%-6d %-10s %-14d %-11d %-13s %-14s %10.4f\n",
- 374 |                    tareas[i].id, nombre_metrica(tareas[i].metrica),
- 375 |                    tareas[i].nucleo, tareas[i].nucleo_real, "n/d",
- 376 |                    resultado, tareas[i].tiempo);
- 377 |     }
- 378 | }
- 379 | 
- 380 | /* Imprime los cuatro valores de un conjunto de resultados */
- 381 | static void imprimir_resultados(const Resultados *r, const char *titulo) {
- 382 |     printf("\n--- %s ---\n", titulo);
- 383 |     printf("Promedio           : %.6Lf\n", r->promedio);
- 384 |     printf("Moda               : %zu (frecuencia %zu)\n", r->moda, r->frecuencia_moda);
- 385 |     printf("Varianza           : %.6Lf\n", r->varianza);
- 386 |     printf("Mediana            : %.6Lf\n", r->mediana);
- 387 | }
- 388 | 
- 389 | int main(int argc, char **argv) {
- 390 |     size_t n = (size_t)N_DEFECTO;
- 391 |     uint8_t *datos;
- 392 |     Tarea tareas[NUM_METRICAS];
- 393 |     pthread_t hilos[NUM_METRICAS];
- 394 |     Resultados sec, par;
- 395 |     double t_metrica[NUM_METRICAS];
- 396 |     double inicio, generacion, t_sec, t_par;
- 397 |     long cores = 0;
- 398 |     int nucleos;
- 399 |     int fisicos;
- 400 |     int i, creados = 0;
- 401 |     const char *nombres[NUM_METRICAS] = { "Promedio", "Moda", "Varianza", "Mediana" };
- 402 | 
- 403 |     if (argc > 2) {
- 404 |         uso(argv[0]);
- 405 |         return 1;
- 406 |     }
- 407 |     if (argc == 2 && !leer_numero(argv[1], &n)) {
- 408 |         fprintf(stderr, "Cantidad invalida: %s\n", argv[1]);
- 409 |         uso(argv[0]);
- 410 |         return 1;
- 411 |     }
- 412 |     if (n > SIZE_MAX / sizeof(*datos)) {
- 413 |         fprintf(stderr, "La cantidad solicitada no cabe en memoria.\n");
- 414 |         return 1;
- 415 |     }
- 416 | 
- 417 |     cores = sysconf(_SC_NPROCESSORS_ONLN);
- 418 |     nucleos = (cores > 0) ? (int)cores : 1;
- 419 |     if (nucleos > CPU_SETSIZE)
- 420 |         nucleos = CPU_SETSIZE;
- 421 |     if (nucleos < NUM_METRICAS)
- 422 |         printf("AVISO: solo hay %d CPU logicas; se asignan round-robin a 4 hilos.\n",
- 423 |                nucleos);
- 424 |     fisicos = nucleos_fisicos();
- 425 | 
- 426 |     datos = (uint8_t *)malloc(n * sizeof(*datos));
- 427 |     if (datos == NULL) {
- 428 |         perror("malloc");
- 429 |         return 1;
- 430 |     }
- 431 | 
- 432 |     srand((unsigned)time(NULL));
- 433 |     printf("=== PROGRAMA 9: UN HILO POR NUCLEO Y UNA METRICA POR HILO ===\n\n");
- 434 |     printf("Cantidad de edades : %zu\n", n);
- 435 |     printf("Rango de edades    : %d a %d\n", EDAD_MIN, EDAD_MAX);
- 436 |     printf("CPU logicas        : %d\n", (int)cores);
- 437 |     printf("Nucleos fisicos    : %d\n", fisicos);
- 438 |     printf("Hilos creados      : %d\n", NUM_METRICAS);
- 439 |     printf("Memoria del arreglo: %.2f MiB\n\n",
- 440 |            (double)n * sizeof(*datos) / (1024.0 * 1024.0));
- 441 | 
- 442 |     inicio = ahora();
- 443 |     generar_edades(datos, n);
- 444 |     generacion = ahora() - inicio;
- 445 |     printf("Generacion         : %.4f s\n", generacion);
- 446 | 
- 447 |     /* ------------------------ secuencial ------------------------ */
- 448 |     inicio = ahora();
- 449 |     sec.promedio = promedio_secuencial(datos, n);
- 450 |     t_metrica[0] = ahora() - inicio;
- 451 | 
- 452 |     inicio = ahora();
- 453 |     moda_secuencial(datos, n, &sec.moda, &sec.frecuencia_moda);
- 454 |     t_metrica[1] = ahora() - inicio;
- 455 | 
- 456 |     inicio = ahora();
- 457 |     sec.varianza = varianza_secuencial(datos, n, sec.promedio);
- 458 |     t_metrica[2] = ahora() - inicio;
- 459 | 
- 460 |     inicio = ahora();
- 461 |     sec.mediana = mediana_secuencial(datos, n);
- 462 |     t_metrica[3] = ahora() - inicio;
+ 357 |     /* La moda recorre el histograma completo; en empate gana la menor edad */
+ 358 |     for (i = EDAD_MIN; i <= EDAD_MAX; i++) {
+ 359 |         if (histo[i] > frecuencia) {
+ 360 |             frecuencia = histo[i];
+ 361 |             par->moda = i;
+ 362 |         }
+ 363 |     }
+ 364 |     par->frecuencia_moda = frecuencia;
+ 365 | 
+ 366 |     /* La mediana se detiene al alcanzar la mitad de los datos */
+ 367 |     for (i = EDAD_MIN; i <= EDAD_MAX; i++) {
+ 368 |         acumulado += histo[i];
+ 369 |         if (v1 < 0.0L && acumulado >= objetivo1)
+ 370 |             v1 = (long double)i;
+ 371 |         if (acumulado >= objetivo2) {
+ 372 |             v2 = (long double)i;
+ 373 |             break;
+ 374 |         }
+ 375 |     }
+ 376 |     par->mediana = (v1 + v2) / 2.0L;
+ 377 | 
+ 378 |     /* Valores que se muestran en la tabla de hilos */
+ 379 |     tareas[MET_PROMEDIO].resultado = par->promedio;
+ 380 |     tareas[MET_MODA].resultado = (long double)par->moda;
+ 381 |     tareas[MET_MODA].frecuencia_resultado = par->frecuencia_moda;
+ 382 |     tareas[MET_VARIANZA].resultado = par->varianza;
+ 383 |     tareas[MET_MEDIANA].resultado = par->mediana;
+ 384 | }
+ 385 | 
+ 386 | /* Compara los resultados secuenciales y paralelos */
+ 387 | static int coinciden(const Resultados *a, const Resultados *b) {
+ 388 |     long double d1 = a->promedio - b->promedio;
+ 389 |     long double d2 = a->varianza - b->varianza;
+ 390 |     long double d3 = a->mediana - b->mediana;
+ 391 | 
+ 392 |     if (d1 < 0.0L) d1 = -d1;
+ 393 |     if (d2 < 0.0L) d2 = -d2;
+ 394 |     if (d3 < 0.0L) d3 = -d3;
+ 395 |     return d1 < 0.000001L && d2 < 0.000001L && d3 < 0.000001L &&
+ 396 |            a->moda == b->moda && a->frecuencia_moda == b->frecuencia_moda;
+ 397 | }
+ 398 | 
+ 399 | /* Imprime la tabla de hilos con nucleo asignado, real, resultado y tiempo */
+ 400 | static void imprimir_tabla(const Tarea tareas[NUM_METRICAS]) {
+ 401 |     char resultado[32];
+ 402 |     int i;
+ 403 | 
+ 404 |     printf("\n%-6s %-10s %-14s %-11s %-13s %-14s %10s\n",
+ 405 |            "Hilo", "Metrica", "CPU logica", "CPU real", "Nucleo fisico",
+ 406 |            "Resultado", "Tiempo(s)");
+ 407 |     printf("--------------------------------------------------------------------------\n");
+ 408 |     for (i = 0; i < NUM_METRICAS; i++) {
+ 409 |         if (tareas[i].metrica == MET_MODA)
+ 410 |             snprintf(resultado, sizeof(resultado), "%d (f=%zu)",
+ 411 |                      (int)tareas[i].resultado, tareas[i].frecuencia_resultado);
+ 412 |         else
+ 413 |             snprintf(resultado, sizeof(resultado), "%.6Lf", tareas[i].resultado);
+ 414 |         if (tareas[i].nucleo_fisico >= 0)
+ 415 |             printf("%-6d %-10s %-14d %-11d %-13d %-14s %10.4f\n",
+ 416 |                    tareas[i].id, nombre_metrica(tareas[i].metrica),
+ 417 |                    tareas[i].nucleo, tareas[i].nucleo_real, tareas[i].nucleo_fisico,
+ 418 |                    resultado, tareas[i].tiempo);
+ 419 |         else
+ 420 |             printf("%-6d %-10s %-14d %-11d %-13s %-14s %10.4f\n",
+ 421 |                    tareas[i].id, nombre_metrica(tareas[i].metrica),
+ 422 |                    tareas[i].nucleo, tareas[i].nucleo_real, "n/d",
+ 423 |                    resultado, tareas[i].tiempo);
+ 424 |     }
+ 425 | }
+ 426 | 
+ 427 | /* Imprime los cuatro valores de un conjunto de resultados */
+ 428 | static void imprimir_resultados(const Resultados *r, const char *titulo) {
+ 429 |     printf("\n--- %s ---\n", titulo);
+ 430 |     printf("Promedio           : %.6Lf\n", r->promedio);
+ 431 |     printf("Moda               : %zu (frecuencia %zu)\n", r->moda, r->frecuencia_moda);
+ 432 |     printf("Varianza           : %.6Lf\n", r->varianza);
+ 433 |     printf("Mediana            : %.6Lf\n", r->mediana);
+ 434 | }
+ 435 | 
+ 436 | int main(int argc, char **argv) {
+ 437 |     size_t n = (size_t)N_DEFECTO;
+ 438 |     uint8_t *datos;
+ 439 |     Tarea tareas[NUM_METRICAS];
+ 440 |     pthread_t hilos[NUM_METRICAS];
+ 441 |     Resultados sec, par;
+ 442 |     double t_metrica[NUM_METRICAS];
+ 443 |     double inicio, generacion, t_sec, t_par;
+ 444 |     long cores = 0;
+ 445 |     int nucleos;
+ 446 |     int fisicos;
+ 447 |     int i, creados = 0;
+ 448 |     const char *nombres[NUM_METRICAS] = { "Promedio", "Moda", "Varianza", "Mediana" };
+ 449 | 
+ 450 |     if (argc > 2) {
+ 451 |         uso(argv[0]);
+ 452 |         return 1;
+ 453 |     }
+ 454 |     if (argc == 2 && !leer_numero(argv[1], &n)) {
+ 455 |         fprintf(stderr, "Cantidad invalida: %s\n", argv[1]);
+ 456 |         uso(argv[0]);
+ 457 |         return 1;
+ 458 |     }
+ 459 |     if (n > SIZE_MAX / sizeof(*datos)) {
+ 460 |         fprintf(stderr, "La cantidad solicitada no cabe en memoria.\n");
+ 461 |         return 1;
+ 462 |     }
  463 | 
- 464 |     t_sec = t_metrica[0] + t_metrica[1] + t_metrica[2] + t_metrica[3];
- 465 |     imprimir_resultados(&sec, "RESUMEN SECUENCIAL");
- 466 |     printf("\n%-10s %12s %12s\n", "Metrica", "Tiempo(s)", "Porcentaje");
- 467 |     printf("--------------------------------------\n");
- 468 |     for (i = 0; i < NUM_METRICAS; i++)
- 469 |         printf("%-10s %12.4f %11.2f%%\n", nombres[i], t_metrica[i],
- 470 |                t_sec > 0.0 ? 100.0 * t_metrica[i] / t_sec : 0.0);
- 471 |     printf("Total secuencial   : %.4f s\n", t_sec);
+ 464 |     cores = sysconf(_SC_NPROCESSORS_ONLN);
+ 465 |     nucleos = (cores > 0) ? (int)cores : 1;
+ 466 |     if (nucleos > CPU_SETSIZE)
+ 467 |         nucleos = CPU_SETSIZE;
+ 468 |     if (nucleos < NUM_METRICAS)
+ 469 |         printf("AVISO: solo hay %d CPU logicas; se asignan round-robin a 4 hilos.\n",
+ 470 |                nucleos);
+ 471 |     fisicos = nucleos_fisicos();
  472 | 
- 473 |     /* ------------------------- paralelo ------------------------- */
- 474 |     for (i = 0; i < NUM_METRICAS; i++) {
- 475 |         tareas[i].id = i;
- 476 |         tareas[i].metrica = (Metrica)i;
- 477 |         tareas[i].nucleo = i % nucleos;
- 478 |         tareas[i].nucleo_real = -1;
- 479 |         tareas[i].datos = datos;
- 480 |         tareas[i].n = n;
- 481 |         tareas[i].promedio_base = sec.promedio;
- 482 |         tareas[i].suma = 0;
- 483 |         tareas[i].suma_cuad = 0.0L;
- 484 |         tareas[i].resultado = 0.0L;
- 485 |         tareas[i].frecuencia_resultado = 0;
- 486 |         tareas[i].tiempo = 0.0;
- 487 |         memset(tareas[i].histo, 0, sizeof(tareas[i].histo));
- 488 |     }
- 489 | 
- 490 |     inicio = ahora();
- 491 |     for (i = 0; i < NUM_METRICAS; i++) {
- 492 |         if (pthread_create(&hilos[i], NULL, hilo_metrica, &tareas[i]) != 0) {
- 493 |             fprintf(stderr, "Error: no se pudo crear el hilo %d\n", i);
- 494 |             break;
- 495 |         }
- 496 |         creados++;
- 497 |     }
- 498 |     for (i = 0; i < creados; i++)
- 499 |         pthread_join(hilos[i], NULL);
- 500 |     t_par = ahora() - inicio;
- 501 | 
- 502 |     if (creados != NUM_METRICAS) {
- 503 |         free(datos);
- 504 |         return 1;
- 505 |     }
+ 473 |     datos = (uint8_t *)malloc(n * sizeof(*datos));
+ 474 |     if (datos == NULL) {
+ 475 |         perror("malloc");
+ 476 |         return 1;
+ 477 |     }
+ 478 | 
+ 479 |     srand((unsigned)time(NULL));
+ 480 |     printf("=== PROGRAMA 9: UN HILO POR NUCLEO Y UNA METRICA POR HILO ===\n\n");
+ 481 |     printf("Cantidad de edades : %zu\n", n);
+ 482 |     printf("Rango de edades    : %d a %d\n", EDAD_MIN, EDAD_MAX);
+ 483 |     printf("CPU logicas        : %d\n", (int)cores);
+ 484 |     printf("Nucleos fisicos    : %d\n", fisicos);
+ 485 |     printf("Hilos creados      : %d\n", NUM_METRICAS);
+ 486 |     printf("Memoria del arreglo: %.2f MiB\n\n",
+ 487 |            (double)n * sizeof(*datos) / (1024.0 * 1024.0));
+ 488 | 
+ 489 |     inicio = ahora();
+ 490 |     generar_edades(datos, n);
+ 491 |     generacion = ahora() - inicio;
+ 492 |     printf("Generacion         : %.4f s\n", generacion);
+ 493 | 
+ 494 |     /* ------------------------ secuencial ------------------------ */
+ 495 |     inicio = ahora();
+ 496 |     sec.promedio = promedio_secuencial(datos, n);
+ 497 |     t_metrica[0] = ahora() - inicio;
+ 498 | 
+ 499 |     inicio = ahora();
+ 500 |     moda_secuencial(datos, n, &sec.moda, &sec.frecuencia_moda);
+ 501 |     t_metrica[1] = ahora() - inicio;
+ 502 | 
+ 503 |     inicio = ahora();
+ 504 |     sec.varianza = varianza_secuencial(datos, n, sec.promedio);
+ 505 |     t_metrica[2] = ahora() - inicio;
  506 | 
- 507 |     reducir_resultados(tareas, n, &par);
- 508 |     imprimir_resultados(&par, "RESUMEN PARALELO");
- 509 |     printf("Tiempo paralelo    : %.4f s\n", t_par);
- 510 |     imprimir_tabla(tareas);
- 511 | 
- 512 |     printf("\n--- COMPARACION Y VERIFICACION ---\n");
- 513 |     printf("Tiempo secuencial  : %.4f s\n", t_sec);
- 514 |     printf("Tiempo paralelo    : %.4f s\n", t_par);
- 515 |     printf("Tiempo paralelo    : %.2f%% del secuencial\n",
- 516 |            t_sec > 0.0 ? 100.0 * t_par / t_sec : 0.0);
- 517 |     if (t_par > 0.0)
- 518 |         printf("Aceleracion        : %.2fx\n", t_sec / t_par);
- 519 |     printf("Resultados         : %s\n",
- 520 |            coinciden(&sec, &par) ? "coinciden" : "difieren");
- 521 | 
- 522 |     free(datos);
- 523 |     return 0;
- 524 | }
+ 507 |     inicio = ahora();
+ 508 |     sec.mediana = mediana_secuencial(datos, n);
+ 509 |     t_metrica[3] = ahora() - inicio;
+ 510 | 
+ 511 |     t_sec = t_metrica[0] + t_metrica[1] + t_metrica[2] + t_metrica[3];
+ 512 |     imprimir_resultados(&sec, "RESUMEN SECUENCIAL");
+ 513 |     printf("\n%-10s %12s %12s\n", "Metrica", "Tiempo(s)", "Porcentaje");
+ 514 |     printf("--------------------------------------\n");
+ 515 |     for (i = 0; i < NUM_METRICAS; i++)
+ 516 |         printf("%-10s %12.4f %11.2f%%\n", nombres[i], t_metrica[i],
+ 517 |                t_sec > 0.0 ? 100.0 * t_metrica[i] / t_sec : 0.0);
+ 518 |     printf("Total secuencial   : %.4f s\n", t_sec);
+ 519 | 
+ 520 |     /* ------------------------- paralelo ------------------------- */
+ 521 |     for (i = 0; i < NUM_METRICAS; i++) {
+ 522 |         tareas[i].id = i;
+ 523 |         tareas[i].metrica = (Metrica)i;
+ 524 |         tareas[i].nucleo = i % nucleos;
+ 525 |         tareas[i].nucleo_real = -1;
+ 526 |         tareas[i].datos = datos;
+ 527 |         tareas[i].n = n;
+ 528 |         tareas[i].promedio_base = sec.promedio;
+ 529 |         tareas[i].suma = 0;
+ 530 |         tareas[i].suma_cuad = 0.0L;
+ 531 |         tareas[i].resultado = 0.0L;
+ 532 |         tareas[i].frecuencia_resultado = 0;
+ 533 |         tareas[i].tiempo = 0.0;
+ 534 |         memset(tareas[i].histo, 0, sizeof(tareas[i].histo));
+ 535 |     }
+ 536 | 
+ 537 |     inicio = ahora();
+ 538 |     for (i = 0; i < NUM_METRICAS; i++) {
+ 539 |         if (pthread_create(&hilos[i], NULL, hilo_metrica, &tareas[i]) != 0) {
+ 540 |             fprintf(stderr, "Error: no se pudo crear el hilo %d\n", i);
+ 541 |             break;
+ 542 |         }
+ 543 |         creados++;
+ 544 |     }
+ 545 |     for (i = 0; i < creados; i++)
+ 546 |         pthread_join(hilos[i], NULL);
+ 547 |     t_par = ahora() - inicio;
+ 548 | 
+ 549 |     if (creados != NUM_METRICAS) {
+ 550 |         free(datos);
+ 551 |         return 1;
+ 552 |     }
+ 553 | 
+ 554 |     reducir_resultados(tareas, n, &par);
+ 555 |     imprimir_resultados(&par, "RESUMEN PARALELO");
+ 556 |     printf("Tiempo paralelo    : %.4f s\n", t_par);
+ 557 |     imprimir_tabla(tareas);
+ 558 | 
+ 559 |     printf("\n--- COMPARACION Y VERIFICACION ---\n");
+ 560 |     printf("Tiempo secuencial  : %.4f s\n", t_sec);
+ 561 |     printf("Tiempo paralelo    : %.4f s\n", t_par);
+ 562 |     printf("Tiempo paralelo    : %.2f%% del secuencial\n",
+ 563 |            t_sec > 0.0 ? 100.0 * t_par / t_sec : 0.0);
+ 564 |     if (t_par > 0.0)
+ 565 |         printf("Aceleracion        : %.2fx\n", t_sec / t_par);
+ 566 |     printf("Resultados         : %s\n",
+ 567 |            coinciden(&sec, &par) ? "coinciden" : "difieren");
+ 568 | 
+ 569 |     free(datos);
+ 570 |     return 0;
+ 571 | }
 ```
 
 ## 2. Funciones propias
@@ -542,18 +589,24 @@ Código completo y documentación de funciones de `programs/program-9.c` (524 l�
 | `moda_secuencial()` | 112–128 | Construye un histograma de 101 contadores y busca la edad más frecuente; en empate gana la menor. | `const uint8_t *datos`: edades; `size_t n`: cantidad; `size_t *moda` y `size_t *frecuencia`: salidas. | `void`; escribe las dos salidas. |
 | `varianza_secuencial()` | 131–141 | Acumula diferencias cuadradas usando el promedio ya calculado y divide entre `n`. | `const uint8_t *datos`: edades; `size_t n`: cantidad; `long double promedio`: media de referencia. | `long double`: varianza poblacional. |
 | `mediana_secuencial()` | 144–166 | Acumula el histograma hasta las posiciones centrales y promedia los dos valores centrales. | `const uint8_t *datos`: edades; `size_t n`: cantidad. | `long double`: mediana secuencial. |
-| `nucleo_fisico_de()` | 177–191 | Traduce una CPU lógica a su núcleo físico leyendo `core_id` en `/sys/devices/system/cpu/cpuN/topology/core_id`. | `int cpu_logica`: índice lógico de la CPU. | `int`: índice del núcleo físico, o `-1` si el sysfs no está disponible. |
-| `nucleos_fisicos()` | 197–234 | Cuenta los núcleos físicos distintos del equipo recorriendo `/sys/devices/system/cpu`. | Ninguno. | `int`: cantidad de núcleos físicos; `0` si el sysfs no está disponible. |
-| `hilo_metrica()` | 240–283 | Fija el hilo a su CPU lógica, comprueba la CPU real y el núcleo físico donde terminó, y calcula una sola métrica sobre todos los datos midiendo su tiempo. | `void *arg`: puntero a `Tarea` con id, métrica, CPU asignada y arreglo. | `void *`: `NULL`; deja suma, suma de cuadrados, histogramas, CPU real, núcleo físico y tiempo en la `Tarea`. |
-| `reducir_resultados()` | 286–337 | Reduce en `main` los resultados de los cuatro hilos: suma, suma cuadrática e histograma, y calcula las cuatro métricas finales. | `Tarea tareas[NUM_METRICAS]`: tareas ya unidas; `size_t n`: cantidad; `Resultados *par`: salida. | `void`; también llena los valores mostrados en la tabla. |
-| `coinciden()` | 340–350 | Compara los resultados secuenciales y paralelos con tolerancia de 1e-6. | `const Resultados *a` y `const Resultados *b`: conjuntos a comparar. | `int`: 1 si coinciden, 0 si difieren. |
-| `imprimir_tabla()` | 353–378 | Imprime Hilo, Métrica, CPU lógica, CPU real, Núcleo físico, resultado y tiempo de cada hilo. | `const Tarea tareas[NUM_METRICAS]`: tareas con resultados reducidos. | `void`. |
-| `imprimir_resultados()` | 381–387 | Imprime promedio, moda con frecuencia, varianza y mediana de un conjunto. | `const Resultados *r`: resultados; `const char *titulo`: encabezado. | `void`. |
-| `main()` | 389–524 | Genera los datos, calcula en secuencial, lanza 4 hilos fijados a CPUs lógicas distintas, reduce, compara y libera memoria. | `int argc`, `char **argv`: permite `[cantidad]`. | `int`: 0 si termina correctamente, 1 por error de argumentos, memoria o creación de hilos. |
+| `nucleo_fisico_de()` | 200–214 | Traduce una CPU lógica a su núcleo físico leyendo `core_id` en `/sys/devices/system/cpu/cpuN/topology/core_id`. | `int cpu_logica`: índice lógico de la CPU. | `int`: índice del núcleo físico, o `-1` si el sysfs no está disponible. |
+| `nucleos_fisicos()` | 242–281 | Cuenta los núcleos físicos distintos del equipo recorriendo `/sys/devices/system/cpu`. | Ninguno. | `int`: cantidad de núcleos físicos; `0` si el sysfs no está disponible. |
+| `hilo_metrica()` | 287–330 | Fija el hilo a su CPU lógica, comprueba la CPU real y el núcleo físico donde terminó, y calcula una sola métrica sobre todos los datos midiendo su tiempo. | `void *arg`: puntero a `Tarea` con id, métrica, CPU asignada y arreglo. | `void *`: `NULL`; deja suma, suma de cuadrados, histogramas, CPU real, núcleo físico y tiempo en la `Tarea`. |
+| `reducir_resultados()` | 333–384 | Reduce en `main` los resultados de los cuatro hilos: suma, suma cuadrática e histograma, y calcula las cuatro métricas finales. | `Tarea tareas[NUM_METRICAS]`: tareas ya unidas; `size_t n`: cantidad; `Resultados *par`: salida. | `void`; también llena los valores mostrados en la tabla. |
+| `coinciden()` | 387–397 | Compara los resultados secuenciales y paralelos con tolerancia de 1e-6. | `const Resultados *a` y `const Resultados *b`: conjuntos a comparar. | `int`: 1 si coinciden, 0 si difieren. |
+| `imprimir_tabla()` | 400–425 | Imprime Hilo, Métrica, CPU lógica, CPU real, Núcleo físico, resultado y tiempo de cada hilo. | `const Tarea tareas[NUM_METRICAS]`: tareas con resultados reducidos. | `void`. |
+| `imprimir_resultados()` | 428–434 | Imprime promedio, moda con frecuencia, varianza y mediana de un conjunto. | `const Resultados *r`: resultados; `const char *titulo`: encabezado. | `void`. |
+| `main()` | 436–571 | Genera los datos, calcula en secuencial, lanza 4 hilos fijados a CPUs lógicas distintas, reduce, compara y libera memoria. | `int argc`, `char **argv`: permite `[cantidad]`. | `int`: 0 si termina correctamente, 1 por error de argumentos, memoria o creación de hilos. |
 
 ## 3. Funciones del sistema
 
 Cabeceras incluidas (líneas 2–10): `stdio.h`, `stdlib.h`, `stdint.h`, `string.h`, `time.h`, `pthread.h`, `sched.h`, `unistd.h` y `dirent.h`. La última es la que aporta `DIR`, `struct dirent`, `opendir()`, `readdir()` y `closedir()`, necesarias para recorrer `/sys/devices/system/cpu` y leer el `core_id` de cada CPU.
+
+Los bloques de comentario añadidos al fuente documentan, junto al código, los cuatro puntos que sostienen la distinción entre CPU lógica y núcleo físico:
+
+- **`nucleo_fisico_de()` (líneas 170-199):** qué es el **sysfs** (el sistema de archivos virtual que el kernel monta en `/sys`, donde cada CPU lógica publica `cpuN/topology/core_id`), por qué **`sched_getcpu()` no basta** (devuelve la CPU **lógica**, no el núcleo físico, y con SMT dos CPU lógicas pueden compartir un mismo núcleo de hardware), el ejemplo del equipo (`cpu0 -> core_id 0`, `cpu8 -> core_id 0`, `cpu15 -> core_id 7`) y los **valores de retorno** (`>= 0` índice del núcleo físico, `= -1` sysfs ausente o CPU sin topología publicada).
+- **`nucleos_fisicos()` (líneas 216-241):** por qué **`sysconf(_SC_NPROCESSORS_ONLN)` devuelve CPU lógicas y no núcleos** (16 frente a 8 con SMT activo), el método (contar los **valores distintos** de `core_id`), los **seis pasos** del recorrido, el caso conservador cuando una CPU no expone `core_id` y el hecho de que **devuelve `0` si el sysfs no está disponible**, en cuyo caso el programa no muestra el dato en lugar de suponer un número.
+- **Comentarios en línea:** señalan el filtro de entradas del directorio (`/* Solo las entradas "cpu" + digitos. */`) y la lectura del núcleo físico (`/* Nucleo fisico de esta CPU logica (si el sysfs lo publica). */`).
 
 | Función o macro | Papel concreto en este programa |
 | --- | --- |

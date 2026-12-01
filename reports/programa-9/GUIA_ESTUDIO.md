@@ -10,11 +10,11 @@ Cumple la consigna central: **un hilo por núcleo, una métrica por hilo, con af
 
 ### ¿Por qué exactamente 4 hilos y por qué uno por métrica?
 
-Porque hay exactamente 4 métricas: `enum Metrica { MET_PROMEDIO, MET_MODA, MET_VARIANZA, MET_MEDIANA }` y `NUM_METRICAS = 4` (líneas 16, 18–23). El bucle de creación va `for (i = 0; i < NUM_METRICAS; i++)` con `pthread_create(..., hilo_metrica, &tareas[i])` (líneas 491–497) y `tareas[i].metrica = (Metrica)i`, así que el hilo `i` hace solo la métrica `i`. Cada hilo recorre **todos** los datos; no se divide el arreglo, se divide el tipo de trabajo.
+Porque hay exactamente 4 métricas: `enum Metrica { MET_PROMEDIO, MET_MODA, MET_VARIANZA, MET_MEDIANA }` y `NUM_METRICAS = 4` (líneas 16, 18–23). El bucle de creación va `for (i = 0; i < NUM_METRICAS; i++)` con `pthread_create(..., hilo_metrica, &tareas[i])` (líneas 538–544) y `tareas[i].metrica = (Metrica)i`, así que el hilo `i` hace solo la métrica `i`. Cada hilo recorre **todos** los datos; no se divide el arreglo, se divide el tipo de trabajo.
 
 ### ¿Cómo se fija cada hilo a un core y cómo se verifica?
 
-En `main` se asigna `tareas[i].nucleo = i % nucleos` (línea 477). Dentro del hilo, antes de trabajar (líneas 246–252):
+En `main` se asigna `tareas[i].nucleo = i % nucleos` (línea 524). Dentro del hilo, antes de trabajar (líneas 293–299):
 
 ```c
 CPU_ZERO(&cpuset);
@@ -43,10 +43,10 @@ Nucleos fisicos    : 8
 
 Las dos cifras salen de dos fuentes distintas:
 
-- `sysconf(_SC_NPROCESSORS_ONLN)` (línea 417) cuenta las unidades de ejecución que el kernel expone: **16 CPU lógicas**.
-- `nucleos_fisicos()` (líneas 197–234) cuenta los `core_id` distintos de `/sys/devices/system/cpu`: **8 núcleos físicos**.
+- `sysconf(_SC_NPROCESSORS_ONLN)` (línea 464) cuenta las unidades de ejecución que el kernel expone: **16 CPU lógicas**.
+- `nucleos_fisicos()` (líneas 242–281) cuenta los `core_id` distintos de `/sys/devices/system/cpu`: **8 núcleos físicos**.
 
-Cómo se lee el `core_id`: cada CPU lógica tiene un archivo en el sysfs con su núcleo físico, por ejemplo `/sys/devices/system/cpu/cpu0/topology/core_id`. `nucleo_fisico_de()` (líneas 177–191) abre ese archivo con `fopen`, lee el entero con `fscanf("%d")` y lo cierra con `fclose`. `nucleos_fisicos()` recorre el directorio con `opendir`/`readdir`, se queda con las entradas que empiezan por "cpu", convierte el sufijo con `strtol` y llama a `nucleo_fisico_de()` para cada una; después cuenta los `core_id` distintos.
+Cómo se lee el `core_id`: cada CPU lógica tiene un archivo en el sysfs con su núcleo físico, por ejemplo `/sys/devices/system/cpu/cpu0/topology/core_id`. `nucleo_fisico_de()` (líneas 200–214) abre ese archivo con `fopen`, lee el entero con `fscanf("%d")` y lo cierra con `fclose`. `nucleos_fisicos()` recorre el directorio con `opendir`/`readdir`, se queda con las entradas que empiezan por "cpu", convierte el sufijo con `strtol` y llama a `nucleo_fisico_de()` para cada una; después cuenta los `core_id` distintos.
 
 En esta máquina el reparto es:
 
@@ -104,7 +104,7 @@ Detalle clave de defensa: moda y mediana usan **bucles separados** en `reducir_r
 
 ### ¿Cómo calcula la varianza y por qué "dos pasadas"?
 
-Es varianza poblacional con el promedio ya conocido (`promedio_base = sec.promedio`, línea 481). Primera pasada: el promedio. Segunda pasada: diferencias cuadradas (líneas 131–141 y 271–272):
+Es varianza poblacional con el promedio ya conocido (`promedio_base = sec.promedio`, línea 528). Primera pasada: el promedio. Segunda pasada: diferencias cuadradas (líneas 131–141 y 318–319):
 
 ```c
 long double d = (long double)edad - t->promedio_base;
@@ -117,7 +117,7 @@ No usa la fórmula alternativa `E[x²] - (E[x])²` para evitar cancelación num�
 
 ### ¿Cómo se mide el tiempo y cómo se calcula la aceleración?
 
-`ahora()` usa `clock_gettime(CLOCK_MONOTONIC, &ts)` y devuelve `ts.tv_sec + ts.tv_nsec / 1e9` (reloj monotónico: inmune a cambios de hora). Se cronometran generación, cada métrica secuencial, cada hilo y el lapso paralelo total (`pthread_create` + `pthread_join`). Cálculos (líneas 512–518):
+`ahora()` usa `clock_gettime(CLOCK_MONOTONIC, &ts)` y devuelve `ts.tv_sec + ts.tv_nsec / 1e9` (reloj monotónico: inmune a cambios de hora). Se cronometran generación, cada métrica secuencial, cada hilo y el lapso paralelo total (`pthread_create` + `pthread_join`). Cálculos (líneas 559–565):
 
 ```c
 t_par / t_sec * 100.0            // porcentaje del secuencial
@@ -167,7 +167,7 @@ gcc -O2 -Wall -Wextra -pthread programs/program-9.c -o programs/program-9
 
 ### Fallo típico: "Resultados: coinciden" vs "difieren"
 
-`coinciden()` (líneas 340–350) exige diferencia < 1e-6 en promedio, varianza y mediana, e **igualdad exacta** en moda y su frecuencia. "Coinciden" es el resultado esperado y observado. "Difieren" aparece si se rompe alguna de esas condiciones: por ejemplo sumar los dos histogramas completos (la frecuencia de la moda se duplica), usar una mediana que corta antes de completar la búsqueda de la moda, o calcular la varianza con un promedio base distinto. La tolerancia 1e-6 existe por diferencias de redondeo en `long double`; la moda/frecuencia no admiten tolerancia porque son conteos enteros.
+`coinciden()` (líneas 387–397) exige diferencia < 1e-6 en promedio, varianza y mediana, e **igualdad exacta** en moda y su frecuencia. "Coinciden" es el resultado esperado y observado. "Difieren" aparece si se rompe alguna de esas condiciones: por ejemplo sumar los dos histogramas completos (la frecuencia de la moda se duplica), usar una mediana que corta antes de completar la búsqueda de la moda, o calcular la varianza con un promedio base distinto. La tolerancia 1e-6 existe por diferencias de redondeo en `long double`; la moda/frecuencia no admiten tolerancia porque son conteos enteros.
 
 ### Fallo típico: hilos sin afinidad
 
