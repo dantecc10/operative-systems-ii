@@ -1,5 +1,7 @@
-# Archivos generados por scripts/importar-dev.sh: pueden contener secretos reales.
-*.dump
-backups/*.sql
+# Archivos locales generados por scripts/importar-dev.sh (contienen secretos
+# reales o datos del servidor de desarrollo: NUNCA se versionan).
 .env.dev-import
 docker-compose.dev-data.override.yml
+backups/
+*.dump
+*.sql

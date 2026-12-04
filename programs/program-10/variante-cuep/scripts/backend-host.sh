@@ -13,7 +13,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-APP_DIR="$ROOT_DIR/programs/program-10"
+APP_DIR="$ROOT_DIR/programs/program-10/variante-cuep"
 DEV_ENV="$APP_DIR/.env.dev-import"
 CUEP_BACKEND="${CUEP_BACKEND:-/media/darkseid/DATA/Repos/cuep/backend}"
 BACK_PORT="${BACK_PORT:-2013}"

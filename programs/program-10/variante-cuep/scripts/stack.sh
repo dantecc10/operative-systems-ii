@@ -14,7 +14,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-APP_DIR="$ROOT_DIR/programs/program-10"
+APP_DIR="$ROOT_DIR/programs/program-10/variante-cuep"
 BASE_COMPOSE="$APP_DIR/docker-compose.yml"
 OVERRIDE="$APP_DIR/docker-compose.dev-data.override.yml"
 

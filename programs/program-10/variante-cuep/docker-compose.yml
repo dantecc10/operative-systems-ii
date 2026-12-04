@@ -1,5 +1,7 @@
 # ---------------------------------------------------------------------------
-# Programa 10 · CUEP en contenedores
+# Programa 10 (variante CUEP) · CUEP en contenedores
+# VARIANTE de una practica anterior: la entrega final del programa 10 es el
+# contenedor minimo con gcc que esta en ../contenedor-gcc/.
 # Los Dockerfiles viven en ESTE repo (operative-systems-ii), por eso se pasan
 # por ruta ABSOLUTA. Los contextos de build son los repos hermanos cuep/backend
 # y cuep/frontend. `docker compose config` valida este archivo sin daemon.
@@ -29,7 +31,7 @@ services:
   backend:
     build:
       context: /media/darkseid/DATA/Repos/cuep/backend
-      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/backend.Dockerfile
+      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/variante-cuep/backend.Dockerfile
     # Sólo valores DEMO del propio .env.example del proyecto; sin secretos reales.
     env_file:
       - /media/darkseid/DATA/Repos/cuep/backend/.env.example
@@ -66,7 +68,7 @@ services:
   frontend:
     build:
       context: /media/darkseid/DATA/Repos/cuep/frontend
-      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/frontend.Dockerfile
+      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/variante-cuep/frontend.Dockerfile
       args:
         API_URL: http://localhost:${BACK_PORT:-2013}/api/v1
     ports:

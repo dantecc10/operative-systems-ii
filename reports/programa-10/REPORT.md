@@ -37,9 +37,10 @@ La entrega final son **dos demostraciones complementarias** de Docker, no una so
    con el `gcc` que viaja dentro de la imagen. Es la evidencia de que el
    *toolchain* viaja en la imagen.
 
-Además, en el **Anexo B** se documenta una **tercera variante ya implementada y
-verificada**: el stack de CUEP (FastAPI + Next.js + PostgreSQL) orquestado con
-`docker-compose.yml`. **Esa variante no es la entrega final**: se conserva
+Una práctica anterior (la del stack de CUEP con FastAPI + Next.js +
+PostgreSQL orquestado con Compose) está implementada y verificada, pero **no es
+esta entrega**: quedó aparte, en `variante-cuep/`, con su propio reporte. Se
+conserva
 íntegra en `programs/program-10/` como segunda posibilidad, porque su código
 sigue siendo válido y no se ha movido ni borrado.
 
@@ -53,10 +54,7 @@ programs/
     ├── contenedor-gcc/
     │   ├── Dockerfile          copia exacta de /opt/prueba-contenedor/Dockerfile (76 B)
     │   └── main.c              copia exacta de /opt/prueba-contenedor/main.c (259 líneas)
-    ├── backend.Dockerfile      variante CUEP
-    ├── frontend.Dockerfile     variante CUEP
-    ├── docker-compose.yml      variante CUEP
-    └── scripts/                variante CUEP
+    └── variante-cuep/           practica anterior (CUEP + Compose)
 docker/
 └── build-programs.sh           compila los programas 1-9 y 11 dentro del contenedor
 reports/programa-10/
@@ -1155,65 +1153,3 @@ ssh root@castelancarpinteyro.com 'sha256sum /opt/prueba-contenedor/{Dockerfile,m
 # historial de capas de la imagen
 ssh root@castelancarpinteyro.com 'docker image history contenedorcito'
 ```
-
-## 14. Anexo B — Segunda variante: el stack de CUEP con Docker Compose
-
-> **Esto no es la entrega final.** Es una **segunda posibilidad que quedó
-> implementada y verificada**, y que se conserva íntegra en
-> `programs/program-10/` (no se ha movido ni borrado nada). Se documenta aquí
-> porque es una aplicación válida del mismo principio a un caso distinto:
-> empaquetar una aplicación web completa, con su base de datos, su API y su
-> front, en tres imágenes coordinadas.
-
-### B.1 Qué contiene
-
-| Archivo | Rol |
-|---|---|
-| `programs/program-10/backend.Dockerfile` | Imagen de la API: `FROM python:3.12-slim`, `WORKDIR /app`, `COPY requirements.txt .`, `RUN pip install --no-cache-dir -r requirements.txt`, copia de `alembic/`, `app/`, `seeds/` y `scripts/` **a su propio destino**, `ENV PYTHONPATH=/app`, `EXPOSE 2013` y un `CMD` resiliente con `python -m alembic` y `python -m uvicorn` |
-| `programs/program-10/frontend.Dockerfile` | Imagen de la web: `FROM node:20-alpine`, `ARG API_URL`, `ENV NEXT_PUBLIC_API_URL=$API_URL`, `COPY package.json package-lock.json ./`, `RUN npm ci`, copia del código, `RUN npm run build`, `CMD ["npm", "run", "start", "--", "-p", "2014"]` |
-| `programs/program-10/docker-compose.yml` | Orquestación de tres servicios: `db` (postgres:16, volumen, healthcheck con `pg_isready`), `backend` (API) y `frontend` (web), con `depends_on` por condición de salud, puertos parametrizados (`${DB_PORT:-5434}`, `${BACK_PORT:-2013}`, `${FRONT_PORT:-2014}`) y `restart: unless-stopped` |
-| `programs/program-10/scripts/importar-dev.sh` | Descarga por SSH un `pg_dump` de la base de desarrollo, baja el `.env`, genera un override de Compose y restaura la base en el PostgreSQL local |
-| `programs/program-10/scripts/stack.sh` | Control del stack para la presentación: `check`, `up`, `stop`, `start`, `restart`, `down`, `status`, `logs` y `reset`, con preflight de daemon y puertos, espera de salud y uso de `sudo -E env` cuando el socket lo exige |
-| `programs/program-10/scripts/backend-host.sh` | Vía de escape: ejecuta solo el backend en el host, con el `.venv` y la base importada, cuando el contenedor `backend` no arranca pero el front ya está levantado en 2014 |
-
-### B.2 Qué demuestra, y por qué es la misma idea
-
-La tesis es idéntica y se ve en las dos columnas de la tabla:
-
-| | Variante CUEP | Entrega final (imagen de desarrollo) |
-|---|---|---|
-| Base | `python:3.12-slim`, `node:20-alpine`, `postgres:16` | `gcc:13-bookworm` |
-| Dependencias | `pip install -r requirements.txt`, `npm ci` | `apt-get install` de 7 paquetes |
-| Código | `COPY` de rutas explícitas | volumen `-v` |
-| Resultado | la web, la API y la base levantan con `docker compose up` | los programas 1-9 y 11 compilan dentro |
-| Construcción | `docker compose build` | `docker build -f programs/Dockerfile.dev -t so2-c-dev .` |
-
-### B.3 Dos lecciones de esa variante que se Trasladan
-
-1. **`COPY` de directorios aplana la imagen.** Al copiar un directorio como
-   origen, Docker copia su *contenido*, no la carpeta. Un solo
-   `COPY alembic.ini alembic app seeds scripts ./` deja todo en `/app` y el
-   paquete `app` deja de existir. La solución: **una carpeta, un destino**
-   (`COPY app ./app`).
-2. **`python -m` sí pone el cwd en el `sys.path`; el script de consola no.**
-   `uvicorn` como binario daba `ModuleNotFoundError: No module named 'app'`;
-   `python -m uvicorn` y `PYTHONPATH=/app` lo resuelven.
-
-### B.4 Cómo se verifica y cómo se levanta
-
-```bash
-cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
-
-# validación de sintaxis e interpolación, sin daemon
-docker compose config
-
-# levantar el stack (ver guía de despliegue completa en
-# reports/programa-10/GUIA_DESPLIEGUE.md)
-bash scripts/stack.sh up
-```
-
-Los Dockerfiles se referencian **por ruta absoluta** desde el `docker-compose.yml`,
-porque viven en este repositorio y los contextos de build son los repositorios
-hermanos `cuep/backend` y `cuep/frontend` (solo lectura). Los secretos no se
-escriben en los Dockerfiles: entran por `env_file` y `environment`, con valores
-de demostración.

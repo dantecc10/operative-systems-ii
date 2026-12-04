@@ -29,18 +29,6 @@ PARTES = [
             ("docker/build-programs.sh", "bash"),
         ],
     ),
-    (
-        "Parte 1.3",
-        "Segunda variante ya implementada: el stack de CUEP con Docker Compose",
-        [
-            ("programs/program-10/backend.Dockerfile", "dockerfile"),
-            ("programs/program-10/frontend.Dockerfile", "dockerfile"),
-            ("programs/program-10/docker-compose.yml", "yaml"),
-            ("programs/program-10/scripts/importar-dev.sh", "bash"),
-            ("programs/program-10/scripts/stack.sh", "bash"),
-            ("programs/program-10/scripts/backend-host.sh", "bash"),
-        ],
-    ),
 ]
 
 
@@ -76,7 +64,10 @@ Las secciones 2 y 3 analizan el programa de la parte 1.1: sus funciones
 propias y las funciones del sistema que usa.
 """
 
-FUNCIONES_PROPIAS = """## 2. Funciones propias
+FUNCIONES_PROPIAS = """> La variante pesada con Docker Compose (CUEP) es una práctica anterior y se
+> documenta aparte, en `variante-cuep/`.
+
+## 2. Funciones propias
 
 Todas están en `programs/program-10/contenedor-gcc/main.c` (259 líneas). El
 programa es un **monitor de `/proc`**: mantiene una lista enlazada de los PID

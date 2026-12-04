@@ -23,7 +23,7 @@ DB_PASSWORD="${DB_PASSWORD:-cuep_demo_password}"
 export DB_PASSWORD
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-APP_DIR="$ROOT_DIR/programs/program-10"
+APP_DIR="$ROOT_DIR/programs/program-10/variante-cuep"
 DUMP="$APP_DIR/backups/${REMOTE_DB}-dev.sql"
 DEV_ENV="$APP_DIR/.env.dev-import"
 OVERRIDE="$APP_DIR/docker-compose.dev-data.override.yml"

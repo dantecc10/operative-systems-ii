@@ -42,25 +42,24 @@ gcc program-8.c -o program-8
 El detalle completo está en `reports/programa-10/REPORT.md`, y el código con
 números de línea en `reports/programa-10/CODE.md`.
 
-## Variante CUEP (segunda posibilidad, ya implementada)
+## Variante CUEP (práctica anterior)
 
-También quedó implementada y verificada una variante más ambiciosa: empaquetar la
-aplicación real de CUEP (backend FastAPI + frontend Next.js + PostgreSQL) con
-Compose.
+También quedó implementada y verificada una **práctica anterior** más
+ambiciosa: empaquetar la aplicación real de CUEP (backend FastAPI + frontend
+Next.js + PostgreSQL) con Compose. **No es la entrega final**: está aparte, en
+`variante-cuep/`, con su propio README y su documentación en
+`reports/programa-10/variante-cuep/`.
 
 ```text
-programs/program-10/
+programs/program-10/variante-cuep/
 ├── backend.Dockerfile    imagen de la API (pip + migraciones + semillas)
 ├── frontend.Dockerfile   imagen de la web (npm ci + next build)
 ├── docker-compose.yml    orquesta db + backend + frontend con healthchecks
-└── scripts/
-    ├── importar-dev.sh   trae la base y el .env reales del servidor
-    ├── stack.sh          up / stop / start / status / reset del stack
-    └── backend-host.sh   vía de escape: solo la API, en el host
+└── scripts/              importar-dev.sh, stack.sh, backend-host.sh
 ```
 
-Los Scripts son opcionales: la práctica se puede demostrar **sin** ellos, como
-se hizo en la entrega final.
+Los scripts son opcionales: la práctica se demuestra **sin** ellos, como se
+hizo en la entrega final.
 
 ## Lo que se aprendió (resumen)
 
