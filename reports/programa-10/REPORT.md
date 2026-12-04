@@ -183,13 +183,12 @@ docker build -f programs/Dockerfile.dev -t so2-c-dev .
 
 | # | Prompt textual | ¿Sirve? | LLM / Agente |
 |:-:|---|:-:|---|
-| 1 | Cómo hacer que un programa en C se compile dentro de un contenedor sin instalar nada en el equipo. Conduce al `Dockerfile` con `FROM gcc` y `RUN gcc main.c -o main`. | Sí | OpenCode |
-| 2 | Qué diferencia hay entre copiar el código con `COPY` y compilarlo con `RUN`. Conduce a que la imagen lleva el binario ya compilado, no solo el fuente. | Sí | OpenCode |
-| 3 | Por qué `docker build` fallaba con `"/main.c": not found`. Conduce a que `COPY` solo ve los archivos del contexto de build. | Sí | OpenCode |
-| 4 | Por qué el build buscaba un `Dockerfile` que no encontraba. Conduce a que el archivo debe llamarse exactamente `Dockerfile`. | Sí | OpenCode |
-| 5 | Cómo entrar a un contenedor que ya está corriendo. Conduce a `docker container exec --interactive --tty <id> /bin/bash` y a que `docker run` sin `--name` genera un nombre automático. | Sí | OpenCode |
-| 6 | Qué herramientas trae una imagen `gcc` y cuáles no. Conduce a comprobar que dentro hay `bash`, `git` y `curl`, pero no `nano`, `vim` ni `vi`. | Sí | OpenCode |
-| 7 | Cómo obtener el código de otro programa dentro del contenedor y compilarlo allí. Conduce a `curl -O` del fuente y a `gcc program-8.c -o program-8` con el compilador de la imagen. | Sí | OpenCode |
-| 8 | Por qué el programa paralelo acelera solo 1.40x dentro del contenedor. Conduce a leer `CPU logicas` y `Nucleos fisicos` del `/proc` y a notar que el contenedor tiene 4 vCPU sobre un único núcleo físico (SMT x4). | Sí | OpenCode |
-| 9 | Qué dependencias hacen falta para poder compilar y probar los programas 5 y 11 dentro de un contenedor. Conduce a la imagen con `libext2fs-dev`, `rpcsvc-proto`, `libtirpc-dev`, `rpcbind`, `e2fsprogs` y `util-linux`. | Sí | OpenCode |
-| 10 | Por qué un `Ctrl+C` sobre un contenedor en primer plano termina con `got 3 SIGTERM/SIGINTs, forcefully exiting`. Conduce a que el programa no maneja señales y hay que capturarlas para cerrar limpio. | Sí | OpenCode |
+| 1 | Cómo hacer que un programa en C se compile dentro de un contenedor sin instalar nada en el equipo. Conduce al `Dockerfile` con `FROM gcc` y `RUN gcc main.c -o main`. | Sí | Gemini |
+| 2 | Por qué `docker build` fallaba con `"/main.c": not found` y qué es el contexto de build. Conduce a que `COPY` solo ve los archivos que están junto al `Dockerfile`. | Sí | Gemini |
+| 3 | Cómo entrar a un contenedor que ya está corriendo cuando `docker exec` responde `No such container`. Conduce a `docker container exec --interactive --tty <id> /bin/bash` y a que `docker run` sin `--name` genera un nombre automático. | Sí | Gemini |
+| 4 | Cómo obtener el código de otro programa dentro del contenedor y compilarlo allí con el compilador de la imagen. Conduce a `curl -O` del fuente y a `gcc program-8.c -o program-8`. | Sí | Gemini |
+
+El resto de las incidencias (el nombre del `Dockerfile`, el `docker compose` mal
+escrito, los permisos del daemon, el `Ctrl+C` con señales sin manejar y la
+aceleración de 1.40x) se resolvieron consultando la documentación oficial de
+Docker y los manuales de referencia.
