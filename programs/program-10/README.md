@@ -42,6 +42,18 @@ gcc program-8.c -o program-8
 El detalle completo está en `reports/programa-10/REPORT.md`, y el código con
 números de línea en `reports/programa-10/CODE.md`.
 
+## El segundo contenedor: la imagen con todos los requisitos
+
+`programs/Dockerfile.dev` construye una imagen con **todas las dependencias que
+necesitan nuestros programas** (`libext2fs-dev` para el 5, `rpcsvc-proto`,
+`libtirpc-dev` y `rpcbind` para el 11, `e2fsprogs` y `util-linux` para probar
+el 5 con una imagen ext4). Los fuentes se montan con `-v` y se compilan dentro
+del contenedor con el `gcc` de la imagen.
+
+```bash
+docker build -f programs/Dockerfile.dev -t so2-c-dev .
+```
+
 ## Variante CUEP (práctica anterior)
 
 También quedó implementada y verificada una **práctica anterior** más

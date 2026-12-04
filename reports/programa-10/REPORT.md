@@ -8,7 +8,7 @@
 | Actividad | Programa 10 — Docker: ejecutar un programa en C dentro de un contenedor |
 | Alumno | Dante Castelán Carpinteyro |
 | Fecha | 4 de diciembre de 2026 |
-| Archivos | `programs/program-10/contenedor-gcc/` (Dockerfile y `main.c`), `programs/Dockerfile.dev`, `docker/build-programs.sh` |
+| Archivos | `programs/program-10/contenedor-gcc/` (Dockerfile y `main.c`) y `programs/Dockerfile.dev` |
 
 ## 2. Objetivo
 
@@ -53,12 +53,14 @@ enlazada de PIDs**: en cada vuelta marca los que ya vio, agrega los nuevos,
 elimina los que desaparecieron e imprime la lista. Como el bucle es
 infinito, sirve para dejar el contenedor vivo y ver su salida en vivo.
 
-## 5. La imagen de desarrollo de la materia
+## 5. El segundo contenedor: la imagen con todos los requisitos
 
-Además de la imagen de la demostración, construimos una imagen que trae **las
-dependencias concretas de nuestros programas** (`programs/Dockerfile.dev`):
+Además del contenedor mínimo del apartado 4, construimos una imagen que
+instala **todas las dependencias que necesitan nuestros programas**
+(`programs/Dockerfile.dev`), para poder compilar y probar cualquiera de ellos
+dentro del contenedor:
 
-| Dependencia en la imagen | Para qué sirve |
+| Dependencia instalada en la imagen | Para qué sirve |
 |---|---|
 | `libext2fs-dev` | el programa 5 (cabeceras `<ext2fs/ext2_fs.h>`) |
 | `rpcsvc-proto` | el programa 11 (genera `rpcgen`) |
@@ -67,10 +69,10 @@ dependencias concretas de nuestros programas** (`programs/Dockerfile.dev`):
 | `e2fsprogs` | poder crear una imagen ext4 para probar el programa 5 |
 | `util-linux` | exponer esa imagen como `/dev/loopX` |
 
-Los fuentes **no se copian** a la imagen: se montan con `-v`, de modo que los
-binarios se quedan en el disco del equipo y se compilan dentro del contenedor
-con `docker/build-programs.sh` (programas 1 a 9 con `gcc -O2 -Wall -Wextra
--pthread`, y el 11 con su `Makefile`).
+Los fuentes no se copian a la imagen: se montan con `-v`, de modo que el código
+sigue en el disco del equipo y se compila dentro del contenedor con el `gcc`
+de la imagen. Esta es la otra forma de cumplir la consigna: no hace falta un
+programa propio, basta con que la imagen traiga el entorno completo.
 
 ## 6. Qué hice frente al profesor
 
@@ -173,17 +175,21 @@ cp code.c program-8.c
 gcc program-8.c -o program-8
 ./program-8
 
-# Imagen de desarrollo de la materia
+# Imagen con todos los requisitos de la materia
 docker build -f programs/Dockerfile.dev -t so2-c-dev .
-bash docker/build-programs.sh
 ```
 
-## 10. Bitácora
+## 10. Bitácora de prompts
 
-| Fecha | Acción |
-|---|---|
-| 4-dic-2026 | Construcción de la imagen `contenedorcito` con el `Dockerfile` de 7 líneas y `main.c` |
-| 4-dic-2026 | Ejecución en primer plano y entrada al contenedor con `docker exec` |
-| 4-dic-2026 | Descarga del código del programa 8 con `curl` y compilación dentro del contenedor |
-| 4-dic-2026 | Ejecución del programa 8 en el contenedor: 4 vCPU, 1.40x, resultados coinciden |
-| 4-dic-2026 | Imagen de desarrollo `Dockerfile.dev` con las dependencias de los programas 5 y 11 |
+| # | Prompt textual | ¿Sirve? | LLM / Agente |
+|:-:|---|:-:|---|
+| 1 | Cómo hacer que un programa en C se compile dentro de un contenedor sin instalar nada en el equipo. Conduce al `Dockerfile` con `FROM gcc` y `RUN gcc main.c -o main`. | Sí | OpenCode |
+| 2 | Qué diferencia hay entre copiar el código con `COPY` y compilarlo con `RUN`. Conduce a que la imagen lleva el binario ya compilado, no solo el fuente. | Sí | OpenCode |
+| 3 | Por qué `docker build` fallaba con `"/main.c": not found`. Conduce a que `COPY` solo ve los archivos del contexto de build. | Sí | OpenCode |
+| 4 | Por qué el build buscaba un `Dockerfile` que no encontraba. Conduce a que el archivo debe llamarse exactamente `Dockerfile`. | Sí | OpenCode |
+| 5 | Cómo entrar a un contenedor que ya está corriendo. Conduce a `docker container exec --interactive --tty <id> /bin/bash` y a que `docker run` sin `--name` genera un nombre automático. | Sí | OpenCode |
+| 6 | Qué herramientas trae una imagen `gcc` y cuáles no. Conduce a comprobar que dentro hay `bash`, `git` y `curl`, pero no `nano`, `vim` ni `vi`. | Sí | OpenCode |
+| 7 | Cómo obtener el código de otro programa dentro del contenedor y compilarlo allí. Conduce a `curl -O` del fuente y a `gcc program-8.c -o program-8` con el compilador de la imagen. | Sí | OpenCode |
+| 8 | Por qué el programa paralelo acelera solo 1.40x dentro del contenedor. Conduce a leer `CPU logicas` y `Nucleos fisicos` del `/proc` y a notar que el contenedor tiene 4 vCPU sobre un único núcleo físico (SMT x4). | Sí | OpenCode |
+| 9 | Qué dependencias hacen falta para poder compilar y probar los programas 5 y 11 dentro de un contenedor. Conduce a la imagen con `libext2fs-dev`, `rpcsvc-proto`, `libtirpc-dev`, `rpcbind`, `e2fsprogs` y `util-linux`. | Sí | OpenCode |
+| 10 | Por qué un `Ctrl+C` sobre un contenedor en primer plano termina con `got 3 SIGTERM/SIGINTs, forcefully exiting`. Conduce a que el programa no maneja señales y hay que capturarlas para cerrar limpio. | Sí | OpenCode |

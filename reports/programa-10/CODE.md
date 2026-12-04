@@ -14,7 +14,7 @@ obtiene el fichero original byte a byte, incluido el salto de línea final
 | Parte | Contenido | Para qué |
 |---|---|---|
 | 1.1 | `contenedor-gcc/Dockerfile` y `contenedor-gcc/main.c` | La sesión real en el servidor: imagen mínima `FROM gcc` con un monitor de `/proc` |
-| 1.2 | `Dockerfile.dev` y `build-programs.sh` | La imagen de desarrollo de la materia, con las dependencias reales de los programas en C |
+| 1.2 | `Dockerfile.dev` | El segundo contenedor: una imagen con todos los requisitos para compilar y probar los programas de la materia |
 | 1.3 | Los dos Dockerfiles, el Compose y los tres scripts de CUEP | Segunda variante ya implementada, que queda documentada pero no es la entrega final |
 
 Las secciones 2 y 3 analizan el programa de la parte 1.1: sus funciones
@@ -302,7 +302,7 @@ propias y las funciones del sistema que usa.
  260 | 
 ```
 
-### Parte 1.2 — La imagen de desarrollo de la materia
+### Parte 1.2 — El segundo contenedor: la imagen con todos los requisitos
 
 #### `programs/Dockerfile.dev` (32 líneas)
 
@@ -340,57 +340,6 @@ propias y las funciones del sistema que usa.
   31 | # en cada `docker run`.
   32 | CMD ["bash"]
   33 | 
-```
-
-#### `docker/build-programs.sh` (45 líneas)
-
-```bash
-   1 | #!/usr/bin/env bash
-   2 | #
-   3 | # Compila los programas en C de la materia dentro del contenedor `so2-c-dev`.
-   4 | #
-   5 | # Uso:
-   6 | #   bash docker/build-programs.sh
-   7 | #
-   8 | # El script detecta si `docker` funciona sin sudo; si no es asi, usa `sudo
-   9 | # docker` internamente. Construye la imagen si aun no existe.
-  10 | #
-  11 | set -euo pipefail
-  12 | 
-  13 | REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  14 | PROGRAMS_DIR="$REPO_ROOT/programs"
-  15 | IMAGE="${IMAGE:-so2-c-dev}"
-  16 | 
-  17 | if docker info >/dev/null 2>&1; then
-  18 |     DOCKER=(docker)
-  19 | else
-  20 |     DOCKER=(sudo docker)
-  21 | fi
-  22 | 
-  23 | if ! "${DOCKER[@]}" image inspect "$IMAGE" >/dev/null 2>&1; then
-  24 |     echo "==> Construyendo la imagen $IMAGE"
-  25 |     "${DOCKER[@]}" build -f "$PROGRAMS_DIR/Dockerfile.dev" -t "$IMAGE" "$REPO_ROOT"
-  26 | fi
-  27 | 
-  28 | echo "==> Compilando dentro del contenedor (los binarios quedan en programs/)"
-  29 | "${DOCKER[@]}" run --rm \
-  30 |     -v "$PROGRAMS_DIR:/workspace" \
-  31 |     -w /workspace \
-  32 |     "$IMAGE" bash -c '
-  33 | set -e
-  34 | cd /workspace
-  35 | for n in 1 2 3 4 5 6 7 8 9; do
-  36 |     echo "---- program-$n"
-  37 |     gcc -O2 -Wall -Wextra -pthread "program-$n.c" -o "program-$n"
-  38 | done
-  39 | echo "---- program-11"
-  40 | cd program-11
-  41 | make CFLAGS="-O2 -Wall -Wextra"
-  42 | '
-  43 | 
-  44 | echo "==> Listo. Binarios en $PROGRAMS_DIR"
-  45 | echo "    Si quedaron de root: sudo chown -R \$USER:\$USER \"$PROGRAMS_DIR\""
-  46 | 
 ```
 
 > La variante pesada con Docker Compose (CUEP) es una práctica anterior y se

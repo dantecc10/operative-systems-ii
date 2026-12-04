@@ -23,10 +23,9 @@ PARTES = [
     ),
     (
         "Parte 1.2",
-        "La imagen de desarrollo de la materia",
+        "El segundo contenedor: la imagen con todos los requisitos",
         [
             ("programs/Dockerfile.dev", "dockerfile"),
-            ("docker/build-programs.sh", "bash"),
         ],
     ),
 ]
@@ -57,7 +56,7 @@ obtiene el fichero original byte a byte, incluido el salto de línea final
 | Parte | Contenido | Para qué |
 |---|---|---|
 | 1.1 | `contenedor-gcc/Dockerfile` y `contenedor-gcc/main.c` | La sesión real en el servidor: imagen mínima `FROM gcc` con un monitor de `/proc` |
-| 1.2 | `Dockerfile.dev` y `build-programs.sh` | La imagen de desarrollo de la materia, con las dependencias reales de los programas en C |
+| 1.2 | `Dockerfile.dev` | El segundo contenedor: una imagen con todos los requisitos para compilar y probar los programas de la materia |
 | 1.3 | Los dos Dockerfiles, el Compose y los tres scripts de CUEP | Segunda variante ya implementada, que queda documentada pero no es la entrega final |
 
 Las secciones 2 y 3 analizan el programa de la parte 1.1: sus funciones
