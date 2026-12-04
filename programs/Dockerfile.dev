@@ -1,0 +1,32 @@
+# Imagen de desarrollo para los programas en C de Sistemas Operativos II.
+#
+# Base: gcc 13 sobre Debian bookworm. La imagen oficial gcc ya incluye gcc,
+# make, libc6-dev y las cabeceras POSIX, asi que no hay que instalar un
+# toolchain por separado.
+FROM gcc:13-bookworm
+
+# Dependencias concretas de nuestros programas:
+#   libext2fs-dev  -> program-5 (<ext2fs/ext2_fs.h>)
+#   rpcsvc-proto   -> program-11 (rpcgen)
+#   libtirpc-dev   -> program-11 (-ltirpc)
+#   rpcbind        -> program-11 (registro RPC en 127.0.0.1:111)
+#   e2fsprogs      -> mkfs.ext4 para probar program-5 con una imagen ext4
+#   util-linux     -> losetup para exponer la imagen como /dev/loopX
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libext2fs-dev \
+        rpcsvc-proto \
+        libtirpc-dev \
+        rpcbind \
+        e2fsprogs \
+        util-linux \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Directorio de trabajo. Los fuentes se montan con -v en tiempo de ejecucion,
+# asi que la imagen no copia ningun archivo del repositorio.
+WORKDIR /workspace
+
+# Por defecto se abre un bash interactivo; el comando se puede sobrescribir
+# en cada `docker run`.
+CMD ["bash"]

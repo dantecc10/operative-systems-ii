@@ -1,158 +1,282 @@
 #!/usr/bin/env python3
-"""Genera CODE.md con bloques numerados a partir de los archivos reales.
+"""Genera reports/programa-10/CODE.md con bloques numerados a partir de los
+archivos reales del repositorio.
 
-Uso: python3 reports/programa-10/generate_code.py
-El prefijo de cada línea es `f"{numero:4d} | "`: al quitarlo se recupera
-exactamente el contenido original de cada archivo.
+El prefijo de cada linea es f"{numero:4d} | ": al quitarlo (con la expresion
+regular ^\\s*\\d+ \\| ) se recupera exactamente el contenido del archivo.
 """
 
 from pathlib import Path
 
-AQUÍ = Path(__file__).resolve().parent
-RAÍZ = AQUÍ.parents[1]
-PROGRAMA = RAÍZ / "programs" / "program-10"
+AQUI = Path(__file__).resolve().parent
+RAIZ = AQUI.parents[1]
 
-ARCHIVOS = [
-    ("backend.Dockerfile", "text"),
-    ("frontend.Dockerfile", "text"),
-    ("docker-compose.yml", "text"),
-    ("scripts/importar-dev.sh", "bash"),
-    ("scripts/stack.sh", "bash"),
-    ("scripts/backend-host.sh", "bash"),
+# (ruta relativa a la raiz del repo, lenguaje, titulo de la parte)
+PARTES = [
+    (
+        "Parte 1.1",
+        "La sesión real en el servidor: el contenedor mínimo",
+        [
+            ("programs/program-10/contenedor-gcc/Dockerfile", "dockerfile"),
+            ("programs/program-10/contenedor-gcc/main.c", "c"),
+        ],
+    ),
+    (
+        "Parte 1.2",
+        "La imagen de desarrollo de la materia",
+        [
+            ("programs/Dockerfile.dev", "dockerfile"),
+            ("docker/build-programs.sh", "bash"),
+        ],
+    ),
+    (
+        "Parte 1.3",
+        "Segunda variante ya implementada: el stack de CUEP con Docker Compose",
+        [
+            ("programs/program-10/backend.Dockerfile", "dockerfile"),
+            ("programs/program-10/frontend.Dockerfile", "dockerfile"),
+            ("programs/program-10/docker-compose.yml", "yaml"),
+            ("programs/program-10/scripts/importar-dev.sh", "bash"),
+            ("programs/program-10/scripts/stack.sh", "bash"),
+            ("programs/program-10/scripts/backend-host.sh", "bash"),
+        ],
+    ),
 ]
 
 
 def bloque(ruta: Path, lenguaje: str) -> str:
-    líneas = ruta.read_text(encoding="utf-8").splitlines()
-    cuerpo = "\n".join(f"{i:4d} | {line}" for i, line in enumerate(líneas, 1))
+    # split("\n") deja un elemento final vacio cuando el archivo termina en
+    # salto de linea: al quitar los prefijos y unir con "\n" se recupera el
+    # archivo byte a byte.
+    lineas = ruta.read_text(encoding="utf-8").split("\n")
+    cuerpo = "\n".join(f"{i:4d} | {linea}" for i, linea in enumerate(lineas, 1))
     return f"```{lenguaje}\n{cuerpo}\n```"
 
 
-EXPLICACIONES = r"""
-## 2. Instrucciones y claves explicadas
+CABECERA = """# Programa 10 — Material de estudio autónomo: Docker y el empaquetado de dependencias
 
-### 2.1 Directivas de los Dockerfiles
+Documento autocontenido: incluye el código íntegro de los archivos empleados en
+la práctica y la explicación de cada función propia y de cada llamada al
+sistema. No se necesita ningún otro documento para estudiarlo.
 
-**`FROM python:3.12-slim`** (backend.Dockerfile) — Fija la imagen base: sistema operativo Debian slim con el intérprete Python 3.12 y pip ya instalados. Es la primera capa y contiene todo lo que las siguientes necesitan para ejecutar Python. Al ser una imagen oficial con menos paquetes que `python:3.12`, reduce tamaño y superficie de ataque.
+**Convención de los bloques:** cada bloque es una copia exacta de su archivo,
+numerada con anchura 4 y el separador `|`. Al quitar el prefijo `NNNN | ` se
+obtiene el fichero original byte a byte, incluido el salto de línea final
+(por eso el último número de cada bloque corresponde a una línea vacía).
 
-**`WORKDIR /app`** (ambos Dockerfiles) — Crea y selecciona `/app` como directorio de trabajo. Todas las rutas relativas posteriores (`COPY`, `RUN`, `CMD`) se resuelven ahí. Es el contenedor del código y de las dependencias instaladas.
+**Qué hay dentro:**
 
-**`COPY requirements.txt .`** (backend.Dockerfile) — Copia únicamente el manifiesto de versiones al directorio de trabajo. Se hace antes de copiar el código para que la capa de instalación se reutilice desde caché cuando cambia el código pero no las dependencias.
-
-**`RUN pip install --no-cache-dir -r requirements.txt`** (backend.Dockerfile) — Instala DENTRO de la imagen todas las librerías: FastAPI y Uvicorn (HTTP/ASGI), SQLAlchemy, Alembic y asyncpg (datos), Pydantic y pydantic-settings (validación/configuración), python-jose, passlib, bcrypt, slowapi, cryptography y pyotp (seguridad y 2FA), httpx, python-multipart y email-validator (HTTP/correo), ReportLab, qrcode, pillow, openpyxl, jinja2, html2text, user-agents y geoip2 (PDF, QR, imágenes y archivos), boto3 (R2) y pytest/pytest-asyncio/ruff (pruebas y lint). `--no-cache-dir` evita guardar los paquetes descargados en la capa final. Esta instrucción es el corazón del empaquetado: la imagen ya no necesita el `.venv` del host.
-
-**`COPY alembic.ini ./` + `COPY alembic ./alembic` + `COPY app ./app` + `COPY seeds ./seeds` + `COPY scripts ./scripts`** (backend.Dockerfile) — Copian el código de la aplicación: configuración de Alembic, migraciones, el paquete `app/`, las semillas con sus plantillas JSON y los scripts de mantenimiento. Se enumeran rutas explícitas en lugar de `COPY . .` para no meter en la imagen el `.env` con secretos reales ni el `.venv` local. **Cada carpeta se copia a su propio destino** porque, al copiar un directorio como origen, Docker copia su *contenido* y no la carpeta: con un único `COPY alembic.ini alembic app seeds scripts ./` todo quedaría aplanado en `/app` (sin `/app/app`) y el import del paquete fallaría.
-
-**`ENV PYTHONDONTWRITEBYTECODE=1` / `PYTHONUNBUFFERED=1` / `PYTHONPATH=/app`** (backend.Dockerfile) — Desactiva la escritura de archivos `.pyc` y desbufferea stdout/stderr, para que los logs de Uvicorn, Alembic y las semillas aparezcan directamente en `docker compose logs` sin quedar retenidos. **`PYTHONPATH=/app` es imprescindible**: los scripts de consola (`uvicorn`, `alembic`) no añaden el directorio de trabajo al `sys.path`, así que sin esta variable el paquete `app` quedaría como `ModuleNotFoundError: No module named 'app'`.
-
-**`EXPOSE 2013`** (backend.Dockerfile) — Documenta que el proceso escucha en el puerto 2013 dentro de la red de contenedores. No publica nada por sí solo: el mapeo real lo hace `ports` en Compose.
-
-**`CMD`** (backend.Dockerfile) — Proceso principal del contenedor. Encadena migraciones, semillas y servidor con `;` (no con `&&`) y con marcas `[boot]`: el log dice en qué paso va y **un fallo en Alembic o en las semillas ya no tumba la API**, porque solo el servidor debe seguir vivo. Arranca con `python -m alembic` y `python -m uvicorn`: la forma `python -m` **sí añade el directorio de trabajo al `sys.path`**, mientras que el script de consola `/usr/local/bin/uvicorn` no lo hace y el paquete `app` quedaría como `ModuleNotFoundError`. `PYTHONPATH=/app` lo refuerza. El `exec` final deja al servidor como proceso principal, que es quien recibe las señales.
-
-**`FROM node:20-alpine`** (frontend.Dockerfile) — imagen base con Node.js 20, npm y la distribución Alpine. Aporta el entorno de ejecución JavaScript y las herramientas de compilación de Next.js.
-
-**`ARG API_URL=http://localhost:2013/api/v1`** (frontend.Dockerfile) — Declara un argumento de construcción con valor por defecto. Compose lo envía desde `build.args`. Se usa porque las variables `NEXT_PUBLIC_*` se sustituyen al compilar, no al arrancar: hay que conocer la URL de la API antes de `next build`.
-
-**`ENV NEXT_PUBLIC_API_URL=$API_URL`** (frontend.Dockerfile) — Exporta el build-arg como variable pública de Next.js durante el build. El valor queda incrustado en el bundle JavaScript de producción; por eso cambiar la URL exige reconstruir la imagen con otro `--build-arg`/`args`.
-
-**`COPY package.json package-lock.json ./`** (frontend.Dockerfile) — Copia los manifiestos antes que el código. `package.json` declara dependencias (Next 14, React 18, Tailwind, shadcn, axios, etc.) y `package-lock.json` fija versiones exactas y árbol de transición. Esta capa se cachea mientras los manifiestos no cambien.
-
-**`RUN npm ci`** (frontend.Dockerfile) — Instala node_modules DENTRO de la imagen respetando el lockfile al pie de la letra. `ci` borra cualquier instalación previa y falla si manifiesto y lock no coinciden: es la forma reproducible de empaquetar dependencias JS. La imagen resultante contiene npm y todas las librerías sin depender del `node_modules` del host.
-
-**`COPY src ./src`**, **`COPY public ./public`**, **`COPY components.json next-env.d.ts next.config.mjs postcss.config.mjs tailwind.config.ts tsconfig.json ./`** (frontend.Dockerfile) — Copian el código fuente, los recursos estáticos y la configuración de TypeScript/Tailwind/PostCSS/Next. Se enumeran explícitamente para dejar fuera el `node_modules` local, el `.next` anterior y los archivos `.env` del repo hermano.
-
-**`RUN npm run build`** (frontend.Dockerfile) — Ejecuta `next build` dentro de la imagen y genera el bundle optimizado en `/app/.next`. La imagen contiene la aplicación ya compilada: arrancar no requiere Node modules del host ni repetir la compilación.
-
-**`EXPOSE 2014`** (frontend.Dockerfile) — Documenta el puerto interno del servidor `next start`. El puerto visible en el host se decide en Compose.
-
-**`CMD ["npm", "run", "start", "--", "-p", "2014"]`** (frontend.Dockerfile) — Inicia el servidor de producción en 2014. El `--` reenvía `-p 2014` al script `next start` a través de `npm run`.
-
-### 2.2 Claves de docker-compose.yml
-
-**`name: cuep-programa-10`** — Nombre del proyecto Compose. Prefija la red y el volumen (`cuep-programa-10_default`, `cuep-programa-10_cuep_db_data`) para no colisionar con otros proyectos del mismo host.
-
-**`services:`** — Declara los tres contenedores que forman la aplicación: `db` (PostgreSQL), `backend` (API FastAPI) y `frontend` (Next.js). Cada servicio se construye o se obtiene de una imagen distinta y todos comparten la red por defecto, donde se resuelven por nombre (`db`, `backend`, `frontend`).
-
-**`image: postgres:16`** (db) — En vez de construir, el servicio usa la imagen oficial de PostgreSQL 16. Esa imagen empaqueta el servidor de base de datos, sus utilidades (`pg_isready`, `psql`) y los archivos de inicialización.
-
-**`environment:` (db)** — Fija `POSTGRES_USER`, `POSTGRES_PASSWORD` y `POSTGRES_DB` con valores de demostración. PostgreSQL crea la base `cuep` al arrancar. La misma contraseña aparece en el `DATABASE_URL` del backend para que coincidan.
-
-**`build:`** (backend y frontend) — Indica que la imagen se construye desde un Dockerfile y un contexto. Acepta tres sub-claves: `context`, `dockerfile` y `args`. Es la sección que conecta este programa con los repositorios CUEP.
-
-**`context:`** — Ruta al directorio que Docker envía al daemon como contexto de build: `/media/darkseid/DATA/Repos/cuep/backend` y `/media/darkseid/DATA/Repos/cuep/frontend`. Desde ahí se copian `requirements.txt`/`package.json`, el código y el resto de archivos permitidos por los `COPY` de los Dockerfiles.
-
-**`dockerfile:`** — Ruta al Dockerfile. Se da como **ruta absoluta** a `operative-systems-ii/programs/program-10/backend.Dockerfile` y `frontend.Dockerfile` porque los Dockerfiles viven en este repo y no dentro de los contextos CUEP. `docker compose config` resuelve y valida estas rutas sin necesidad de daemon.
-
-**`args:`** — Variables de construcción. `API_URL: http://localhost:${BACK_PORT:-2013}/api/v1` se envía al `ARG API_URL` del frontend; Compose interpola antes el valor de `BACK_PORT`, de modo que cambiar el puerto publicado también cambia la URL incrustada en el bundle.
-
-**`env_file:`** (backend) — Carga las variables del archivo `/media/darkseid/DATA/Repos/cuep/backend/.env.example` (valores de ejemplo: JWT, SMTP, R2, URLs, worker). Es un archivo de plantilla sin secretos reales. Aporta la configuración por defecto sin escribir secretos en el Dockerfile ni en el historial de la imagen.
-
-**`environment:`** (backend) — Variables explícitas del contenedor. Tienen prioridad sobre `env_file`, por lo que `DATABASE_URL` apunta a `db:5432` y no al `localhost:5432` de la plantilla. Además ajusta `PUBLIC_APP_URL` y `CORS_ORIGINS` al puerto front configurado, `CUEP_API_URL` al puerto back, activa `EMAIL_DEV_MODE` y sustituye `JWT_SECRET`/`WORKER_API_KEY` por valores de demostración.
-
-**`ports:`** — Mapeos host↔contenedor: `${DB_PORT:-5434}:5432`, `${BACK_PORT:-2013}:2013` y `${FRONT_PORT:-2014}:2014`. La sintaxis `${VAR:-valor}` usa el valor de la variable de entorno si existe y el default si no. Permite evitar conflictos con puertos ya ocupados sin editar el archivo.
-
-**`depends_on:`** — Orden de arranque. En `backend` usa la forma larga `db: condition: service_healthy`, así que la API no inicia hasta que PostgreSQL pasa el healthcheck y se puede migrar semilla sin errores de conexión. En `frontend` usa la forma corta (`- backend`), que espera a que el contenedor backend esté iniciado antes de levantar la web.
-
-**`healthcheck:`** (db) — Define la prueba de salud. `test: ["CMD-SHELL", "pg_isready -U cuep -d cuep"]` ejecuta la utilidad incluida en la imagen oficial de Postgres; `interval: 5s` marca la frecuencia, `timeout: 5s` el tiempo máximo de cada prueba, `retries: 12` los intentos antes de marcar el contenedor como unhealthy y `start_period: 10s` el margen inicial de arranque. Es la condición que consume `depends_on` del backend.
-
-**`volumes:` (db)** — Monta el volumen named `cuep_db_data` en `/var/lib/postgresql/data`. Los datos sobreviven a `docker compose down` (se borran solo con `down --volumes`). El volumen se declara al final del archivo, en la sección global `volumes:`, y Compose le asigna el nombre `cuep-programa-10_cuep_db_data`.
-
-**`restart: unless-stopped`** — Reinicia automáticamente los contenedores tras un fallo o un reinicio del host, salvo que se hayan detenido explícitamente.
-
-### 2.3 Mapa rápido: qué se empaqueta en cada imagen
-
-| Imagen | Herramienta que instala | Contenido resultante |
+| Parte | Contenido | Para qué |
 |---|---|---|
-| `db` | (imagen oficial) | PostgreSQL 16 + utilidades + datos en volumen |
-| `backend` | `pip install --no-cache-dir -r requirements.txt` | Python 3.12, todas las librerías Python fijadas, migraciones, semillas y código de la API |
-| `frontend` | `npm ci` + `npm run build` | Node 20, node_modules exacto del lockfile y bundle `.next` de Next.js 14 |
+| 1.1 | `contenedor-gcc/Dockerfile` y `contenedor-gcc/main.c` | La sesión real en el servidor: imagen mínima `FROM gcc` con un monitor de `/proc` |
+| 1.2 | `Dockerfile.dev` y `build-programs.sh` | La imagen de desarrollo de la materia, con las dependencias reales de los programas en C |
+| 1.3 | Los dos Dockerfiles, el Compose y los tres scripts de CUEP | Segunda variante ya implementada, que queda documentada pero no es la entrega final |
 
-La consecuencia es la tesis de la práctica: si se apartan el `.venv` y el `node_modules` del host, los contenedores siguen funcionando porque sus dependencias ya están dentro de las imágenes.
+Las secciones 2 y 3 analizan el programa de la parte 1.1: sus funciones
+propias y las funciones del sistema que usa.
+"""
 
-### 2.4 Script `scripts/importar-dev.sh`
+FUNCIONES_PROPIAS = """## 2. Funciones propias
 
-**`SSH_TARGET`, `REMOTE_REPO`, `REMOTE_DB`** — Parámetros del servidor de desarrollo: `root@castelancarpinteyro.com`, `/opt/cuep` y la base `cuep`. Se pueden sobrescribir por variable de entorno sin editar el script.
+Todas están en `programs/program-10/contenedor-gcc/main.c` (259 líneas). El
+programa es un **monitor de `/proc`**: mantiene una lista enlazada de los PID
+que ve vivos y, cada cinco segundos, vuelve a recorrer `/proc` para detectar
+altas y bajas.
 
-**`do_dump()`** — Ejecuta por SSH `sudo -u postgres pg_dump -Fp --clean --if-exists -d cuep`. El formato SQL plano es portable: el servidor remoto usa PostgreSQL 17 y el contenedor local PostgreSQL 16, por lo que un volcado binario (`-Fc`) no se podría restaurar. El resultado se guarda en `backups/cuep-dev.sql`, ignorado por Git.
+### 2.0 La estructura de datos (líneas 7-12)
 
-**`do_env()`** — Descarga `/opt/cuep/backend/.env` a `.env.dev-import` con permisos `600`. Sustituye solo el host de `DATABASE_URL` (de `localhost:5432` a `db:5432`) y ajusta `CUEP_API_URL` y `PUBLIC_APP_URL` a los puertos locales. `SMTP_*`, `TEXTBEE_*`, `R2_*`, `JWT_SECRET` y `TOTP_ENCRYPTION_KEY` se conservan tal cual: por eso la práctica puede enviar correos y SMS reales.
+```c
+typedef struct Nodo
+{
+    int pid;
+    int visto;
+    struct Nodo *siguiente;
+} Nodo;
+```
 
-**`do_override()`** — Genera `docker-compose.dev-data.override.yml` con `env_file` para el backend y el build-arg `API_URL` para el frontend. No modifica el `docker-compose.yml` versionado, así que el modo demo sigue intacto.
+`pid` es el identificador del proceso, `visto` es la marca de "lo vi en la
+última pasada" y `siguiente` es el puntero al nodo siguiente. La marca `visto`
+es lo que permite detectar las bajas recorrendo **una sola vez** la lista.
 
-**`exportar_url()`** — Lee la `DATABASE_URL` del archivo importado y la exporta como `CUEP_IMPORT_DATABASE_URL` para que Compose interpolate el valor en el override; la contraseña nunca aparece en el archivo YAML ni en la salida.
+### 2.1 `es_numero()` — líneas 15-29
 
-**`do_restore()`** — Levanta solo `db`, espera `pg_isready` y aplica el SQL con `psql -U cuep -d cuep < backups/cuep-dev.sql`. `--clean` reemplaza los objetos existentes, por lo que la base local queda convertida en una réplica de la de desarrollo. Verifica contando las tablas del esquema `public`.
+- **Propósito:** comprobar que el nombre de una entrada de `/proc` es
+  puramente numérico, es decir, que es el nombre de un PID.
+- **Parámetros:** `const char *nombre`, el nombre de la entrada.
+- **Retorno:** `int`, `1` si todos los caracteres son dígitos, `0` en caso
+  contrario (incluida la cadena vacía).
+- **Papel concreto:** filtra las entradas no numéricas de `/proc` (`.`, `..`,
+  `sys`, `net`, `self`, …). Usa `isdigit((unsigned char)nombre[i])`: el
+  `cast` a `unsigned char` es obligatorio, porque `isdigit` con un valor
+  negativo es comportamiento indefinido.
 
-**`do_up()`** — Levanta el stack completo con `-f docker-compose.yml -f docker-compose.dev-data.override.yml`. Imprime una advertencia: SMTP y TextBee reales están activos.
+### 2.2 `buscar_pid()` — líneas 32-45
 
-**`set -euo pipefail`** — Cualquier fallo SSH, de descarga o de restauración detiene el script antes de continuar con el siguiente paso.
+- **Propósito:** buscar un PID dentro de la lista.
+- **Parámetros:** `Nodo *lista` (la cabeza) e `int pid`.
+- **Retorno:** `Nodo *`, el nodo si el PID está en la lista, `NULL` si no.
+- **Papel concreto:** en el bucle de `main`, decide si un PID del recorrido es
+  un proceso ya conocido (se marca como visto) o uno nuevo (se agrega). Es
+  una búsqueda lineal O(n) con n = número de procesos vivos: más que
+  suficiente para el objetivo y sin complicar el código.
+
+### 2.3 `agregar()` — líneas 48-79
+
+- **Propósito:** insertar un PID nuevo al final de la lista.
+- **Parámetros:** `Nodo **lista`, doble puntero para poder actualizar la
+  cabeza, e `int pid`.
+- **Retorno:** `void`.
+- **Papel concreto:** reserva el nodo con `malloc`, comprueba el resultado (y
+  llama a `perror` si falla), inicializa `pid`, `visto = 1` y
+  `siguiente = NULL`. Si la lista está vacía el nodo nuevo es la cabeza; si
+  no, recorre hasta el final y lo engancha. Como la inserción es **al final**,
+  el orden en que se imprimen los PID es el orden en que aparecieron.
+
+### 2.4 `marcar_no_vistos()` — líneas 82-91
+
+- **Propósito:** poner `visto = 0` en todos los nodos de la lista.
+- **Parámetros:** `Nodo *lista`.
+- **Retorno:** `void`.
+- **Papel concreto:** se llama al principio de cada pasada del `while (1)`:
+  "de momento, doy por muerto todo lo que había". Es la mitad izquierda del
+  algoritmo de detección de bajas.
+
+### 2.5 `eliminar_no_vistos()` — líneas 94-130
+
+- **Propósito:** borrar de la lista los nodos que no fueron vistos en el
+  recorrido actual.
+- **Parámetros:** `Nodo **lista`, doble puntero porque puede cambiar la
+  cabeza.
+- **Retorno:** `void`.
+- **Papel concreto:** maneja los dos casos. Si el nodo a borrar es **el
+  primero**, hay que avanzar la cabeza (`*lista = actual->siguiente`); si está
+  **en medio o al final**, hay que puentearlo (`anterior->siguiente =
+  actual->siguiente`). En ambos casos se guarda el nodo en `temp`, se avanza
+  `actual` y se hace `free(temp)`, de modo que **no hay fuga de memoria**. Es
+  la mitad derecha del algoritmo de detección de bajas.
+
+### 2.6 `imprimir_lista()` — líneas 133-146
+
+- **Propósito:** mostrar el estado actual de la lista.
+- **Parámetros:** `Nodo *lista`.
+- **Retorno:** `void`.
+- **Papel concreto:** imprime la cabecera `IDs de procesos actuales:`, luego un
+  PID por línea y termina con una línea de guiones. Es la salida que se ve
+  repetida en la terminal mientras el contenedor está en primer plano.
+
+### 2.7 `liberar_lista()` — líneas 149-159
+
+- **Propósito:** liberar todos los nodos de la lista.
+- **Parámetros:** `Nodo *lista`.
+- **Retorno:** `void`.
+- **Papel concreto:** recorre la lista guardando el puntero siguiente **antes**
+  de hacer `free` del nodo actual. Con el `while (1)` de `main` esta función
+  nunca llega a ejecutarse: existe por corrección del algoritmo, y el propio
+  código lo admite en el comentario final.
+
+### 2.8 `main()` — líneas 161-259
+
+- **Propósito:** el bucle de monitoreo.
+- **Parámetros:** ninguno (`int main()`).
+- **Retorno:** `int`; devuelve `1` si no se pudo abrir `/proc` y `0` al final,
+  aunque ese `return 0` es inalcanzable por el `while (1)`.
+- **Papel concreto:** abre `/proc` **una sola vez** (línea 169) y, en cada
+  vuelta del bucle:
+  1. `rewinddir(directorio)` (línea 185) vuelve al principio del directorio
+     para poder recorrerlo otra vez.
+  2. `marcar_no_vistos(lista)` (línea 191) supone que todos los procesos
+     desaparecieron.
+  3. Recorre `/proc` con `readdir` (línea 196). Para cada entrada numérica
+     comprueba con `buscar_pid` si el PID ya estaba: si estaba, lo marca
+     como visto (línea 217); si no, lo agrega (línea 226).
+  4. `eliminar_no_vistos(&lista)` (línea 235) borra los que no volvieron a
+     aparecer.
+  5. `imprimir_lista(lista)` (línea 240) muestra el estado.
+  6. `sleep(5)` (línea 246) espera cinco segundos y repite.
+
+  El programa **nunca termina**, y por eso el contenedor en primer plano se
+  corta con `Ctrl+C`, que termina en
+  `got 3 SIGTERM/SIGINTs, forcefully exiting`.
+"""
+
+FUNCIONES_SISTEMA = """## 3. Funciones del sistema
+
+Las que usa `main.c`, todas de biblioteca estándar o de POSIX. No hace falta
+ninguna otra: el programa no usa `pthread`, ni `fork`, ni sockets, ni
+`signal`.
+
+### 3.1 De `<dirent.h>` — recorrido de directorios
+
+| Función | Prototipo | Para qué la usa el programa |
+|---|---|---|
+| `opendir` | `DIR *opendir(const char *name)` | Abre `/proc` y devuelve el descriptor `DIR *`. Si falla, `main` imprime `No se pudo abrir /proc` con `perror` y termina con `return 1` (líneas 169-175). |
+| `readdir` | `struct dirent *readdir(DIR *dirp)` | Devuelve la siguiente entrada de `/proc`. El nombre de la entrada está en `entrada->d_name` (línea 196). Al llegar al final devuelve `NULL`, y ese `NULL` es la condición de salida del bucle interno. |
+| `rewinddir` | `void rewinddir(DIR *dirp)` | Rebobina el directorio para volver a recorrerlo desde el principio en la siguiente vuelta del `while (1)` (línea 185). Sin esta llamada, la segunda vuelta no leería nada. |
+| `closedir` | `int closedir(DIR *dirp)` | Cierra el descriptor del directorio. Está en las líneas 255-258, **inalcanzables** por el `while (1)`. |
+
+### 3.2 De `<ctype.h>` — clasificación de caracteres
+
+| Función | Prototipo | Para qué la usa el programa |
+|---|---|---|
+| `isdigit` | `int isdigit(int c)` | Comprueba que cada carácter del nombre de la entrada es un dígito. La entrada solo se acepta si **todos** lo son (línea 24). Se llama con `(unsigned char)` porque el comportamiento es indefinido para valores negativos. |
+
+### 3.3 De `<stdlib.h>` — conversiones y memoria
+
+| Función | Prototipo | Para qué la usa el programa |
+|---|---|---|
+| `atoi` | `int atoi(const char *nptr)` | Convierte el nombre de la entrada (por ejemplo `"4211"`) en el PID numérico (línea 202). |
+| `malloc` | `void *malloc(size_t size)` | Reserva memoria para cada nodo nuevo de la lista (línea 53). El resultado se comprueba: si es `NULL` se llama a `perror("Error al reservar memoria")` y se abandona la inserción. |
+| `free` | `void free(void *ptr)` | Devuelve la memoria del nodo que se elimina de la lista (líneas 112, 121, 155). Es lo que evita la fuga de memoria en `eliminar_no_vistos` y `liberar_lista`. |
+
+### 3.4 De `<stdio.h>` — salida
+
+| Función | Prototipo | Para qué la usa el programa |
+|---|---|---|
+| `printf` | `int printf(const char *format, ...)` | Imprime la cabecera `IDs de procesos actuales:` (línea 137), cada PID (línea 141) y la línea de guiones (línea 145). |
+| `perror` | `void perror(const char *s)` | Imprime el mensaje y el motivo del último error del sistema (`errno`). Se usa en dos sitios: `Error al reservar memoria` (línea 57) y `No se pudo abrir /proc` (línea 173). |
+
+### 3.5 De `<unistd.h>` — espera
+
+| Función | Prototipo | Para qué la usa el programa |
+|---|---|---|
+| `sleep` | `unsigned int sleep(unsigned int seconds)` | Espera cinco segundos entre pasadas del bucle (línea 246). El comentario de las líneas 243-244 dice "Esperar 1 segundo", pero el código duerme **5 segundos**: el comportamiento real es un muestreo cada cinco segundos. |
+
+### 3.6 Lo que el programa **no** usa, y por qué importa
+
+El programa no abre ningún archivo de `/proc/PID/…`, no lee `stat`, no usa
+`/proc/stat` ni `/proc/cpuinfo` y no necesita ninguna utilidad externa. Todo
+lo que necesita viene del núcleo a través de `/proc` y de la biblioteca
+estándar.
+
+Eso es exactamente lo que hace visible la demostración del contenedor: **la
+imagen no necesita llevar ninguna herramienta extra porque el programa no
+invoca ninguna**. Y a la inversa, si el programa hubiera necesitado `ps` o
+`top`, la imagen `gcc` los traería (`procps` está en sus capas) pero no un
+editor de texto (`nano`, `vim`, `vi` no están: dan `command not found`).
 """
 
 
 def main() -> None:
-    partes = [
-        "# Programa 10 — Material de estudio autónomo: Dockerfiles y Compose",
-        "",
-        "Documento autocontenido: incluye el código íntegro de los cuatro archivos del",
-        "programa y la explicación de cada directiva y cada clave. No se necesita",
-        "ningún otro documento para estudiarlo.",
-        "",
-        "Convención de los bloques: copia exacta de cada archivo, numerada con anchura",
-        "4 y `|`. Al quitar el prefijo `NNNN|` se obtiene el fichero original.",
-        "",
-        "## 1. Código completo",
-        "",
-    ]
-    for nombre, lenguaje in ARCHIVOS:
-        ruta = PROGRAMA / nombre
-        contenido = ruta.read_text(encoding="utf-8")
-        n = len(contenido.splitlines())
-        partes += [f"### {nombre} ({n} líneas)", "", bloque(ruta, lenguaje), ""]
-    partes.append(EXPLICACIONES.strip())
+    partes = [CABECERA.rstrip(), "", "## 1. Código completo", ""]
+    for titulo_parte, titulo, archivos in PARTES:
+        partes += [f"### {titulo_parte} — {titulo}", ""]
+        for relativa, lenguaje in archivos:
+            ruta = RAIZ / relativa
+            contenido = ruta.read_text(encoding="utf-8")
+            n = len(contenido.splitlines())
+            partes += [
+                f"#### `{relativa}` ({n} líneas)",
+                "",
+                bloque(ruta, lenguaje),
+                "",
+            ]
+    partes.append(FUNCIONES_PROPIAS.strip())
     partes.append("")
-    destino = AQUÍ / "CODE.md"
+    partes.append(FUNCIONES_SISTEMA.strip())
+    partes.append("")
+    destino = AQUI / "CODE.md"
     destino.write_text("\n".join(partes), encoding="utf-8")
-    print(f"Escrito {destino} ({len(destino.read_text(encoding='utf-8').splitlines())} líneas)")
+    print(f"Escrito {destino} ({len(destino.read_text(encoding='utf-8').splitlines())} lineas)")
 
 
 if __name__ == "__main__":

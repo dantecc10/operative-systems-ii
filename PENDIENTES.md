@@ -140,9 +140,8 @@ Documento de control interno para saber **qué falta, qué ya está cubierto y c
 
 ### Requisito 9: Docker como empaquetado de dependencias
 
-- **Estado:** Completo (`programs/program-10/`). Dockerfile del backend instala Python 3.12 y todas las librerías de `requirements.txt`, aplica migraciones y semillas; el del frontend instala Node, `npm ci` y compila Next.js. `docker-compose.yml` empaqueta PostgreSQL 16, variables de entorno, healthcheck y puertos configurables. Énfasis: la aplicación funciona sin `.venv` ni `node_modules` locales.
-- **Extensión:** `programs/program-10/scripts/importar-dev.sh` importa la base `cuep` y el `.env` reales del servidor de desarrollo por SSH, con override local gitignoreado y volcado SQL plano por incompatibilidad PG17→PG16. Copia SMTP/TextBee reales sin confirmación (queda advertido en la documentación).
-- **Limitación del entorno:** el daemon Docker no es accesible para el usuario actual; se validó la sintaxis del compose.
+- **Estado:** Completo. La práctica final se entrega como `programs/program-10/contenedor-gcc/`: imagen `FROM gcc` con `WORKDIR /app`, `COPY main.c .`, `RUN gcc main.c -o main` y `CMD ["./main"]`, construida y ejecutada en el servidor de desarrollo (4 vCPU). Dentro del contenedor se descargó con `curl` el código del programa 8 y se compiló y ejecutó con el compilador de la imagen (aceleración 1.40x con 4 CPU lógicas / 1 núcleo físico frente a ~8-10x en el equipo local de 8 núcleos).
+- **Variante documentada:** stack completo de CUEP (backend FastAPI + frontend Next.js + PostgreSQL) con Compose, healthchecks y script para importar la base real del servidor; queda como segunda posibilidad implementada y verificada, no como la entrega final.
 
 ### Requisito 10: red de cuatro nodos con tolerancia a fallos
 
