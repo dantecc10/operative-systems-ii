@@ -185,10 +185,9 @@ docker build -f programs/Dockerfile.dev -t so2-c-dev .
 |:-:|---|:-:|---|
 | 1 | Cómo hacer que un programa en C se compile dentro de un contenedor sin instalar nada en el equipo. Conduce al `Dockerfile` con `FROM gcc` y `RUN gcc main.c -o main`. | Sí | Gemini |
 | 2 | Por qué `docker build` fallaba con `"/main.c": not found` y qué es el contexto de build. Conduce a que `COPY` solo ve los archivos que están junto al `Dockerfile`. | Sí | Gemini |
-| 3 | Cómo entrar a un contenedor que ya está corriendo cuando `docker exec` responde `No such container`. Conduce a `docker container exec --interactive --tty <id> /bin/bash` y a que `docker run` sin `--name` genera un nombre automático. | Sí | Gemini |
-| 4 | Cómo obtener el código de otro programa dentro del contenedor y compilarlo allí con el compilador de la imagen. Conduce a `curl -O` del fuente y a `gcc program-8.c -o program-8`. | Sí | Gemini |
 
-El resto de las incidencias (el nombre del `Dockerfile`, el `docker compose` mal
+El resto de las incidencias (el nombre del `Dockerfile`, entrar a un contenedor
+ya en marcha, obtener el código de otro programa dentro, el `docker compose` mal
 escrito, los permisos del daemon, el `Ctrl+C` con señales sin manejar y la
 aceleración de 1.40x) se resolvieron consultando la documentación oficial de
 Docker y los manuales de referencia.
