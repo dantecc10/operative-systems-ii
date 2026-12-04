@@ -30,11 +30,11 @@ services:
 
   backend:
     build:
-      context: /media/darkseid/DATA/Repos/cuep/backend
-      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/variante-cuep/backend.Dockerfile
+      context: ${CUEP_BACKEND_DIR:-/media/darkseid/DATA/Repos/cuep/backend}
+      dockerfile: ${CUEP_PROGRAM_DIR:-/media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/variante-cuep}/backend.Dockerfile
     # Sólo valores DEMO del propio .env.example del proyecto; sin secretos reales.
     env_file:
-      - /media/darkseid/DATA/Repos/cuep/backend/.env.example
+      - ${CUEP_BACKEND_DIR:-/media/darkseid/DATA/Repos/cuep/backend}/.env.example
     environment:
       ENVIRONMENT: development
       # `environment` gana a `env_file`: apunta al servicio db, no a localhost.
@@ -67,8 +67,8 @@ services:
 
   frontend:
     build:
-      context: /media/darkseid/DATA/Repos/cuep/frontend
-      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/variante-cuep/frontend.Dockerfile
+      context: ${CUEP_FRONTEND_DIR:-/media/darkseid/DATA/Repos/cuep/frontend}
+      dockerfile: ${CUEP_PROGRAM_DIR:-/media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/variante-cuep}/frontend.Dockerfile
       args:
         API_URL: http://localhost:${BACK_PORT:-2013}/api/v1
     ports:

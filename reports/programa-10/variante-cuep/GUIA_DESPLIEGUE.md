@@ -22,7 +22,7 @@ pegar tal cual.
 | Puertos 2013 (API), 2014 (web) y 5434 (base) libres | `ss -ltn \| grep -E ':(2013\|2014\|5434)'` |
 
 ```bash
-cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
+cd programs/program-10/variante-cuep
 docker compose config --quiet && echo "compose valido"
 ```
 
@@ -282,7 +282,7 @@ con la variable de entorno coherente para que se regenere el valor.
 ## 10. Cheat sheet
 
 ```bash
-cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
+cd programs/program-10/variante-cuep
 
 docker compose config --quiet      # validar
 docker compose build                # construir

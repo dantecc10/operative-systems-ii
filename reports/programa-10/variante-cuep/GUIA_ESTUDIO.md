@@ -62,7 +62,7 @@ Los Dockerfiles copian rutas explícitas, no `COPY . .`, para que `.env` (secret
 ### ¿Qué hace cada servicio del docker-compose?
 
 - **`db`**: `postgres:16`, credenciales demo (`cuep` / `cuep_demo_password` / `cuep`), publica `${DB_PORT:-5434}:5432`, guarda datos en `cuep_db_data` y tiene healthcheck con `pg_isready`.
-- **`backend`**: construye desde el contexto `/media/darkseid/DATA/Repos/cuep/backend` con el Dockerfile absoluto de este repo; usa `env_file` de `.env.example`, `environment` con valores demo ( DATABASE_URL hacia `db:5432`, URLs con `${FRONT_PORT}`, secretos marcados como `demo`/`cambiar`, `EMAIL_DEV_MODE=true`), publica `${BACK_PORT:-2013}:2013` y espera a `db` con `service_healthy`.
+- **`backend`**: construye desde el contexto `<cuep>/backend` con el Dockerfile absoluto de este repo; usa `env_file` de `.env.example`, `environment` con valores demo ( DATABASE_URL hacia `db:5432`, URLs con `${FRONT_PORT}`, secretos marcados como `demo`/`cambiar`, `EMAIL_DEV_MODE=true`), publica `${BACK_PORT:-2013}:2013` y espera a `db` con `service_healthy`.
 - **`frontend`**: construye desde `cuep/frontend` con su Dockerfile absoluto, recibe `build.args.API_URL`, publica `${FRONT_PORT:-2014}:2014` y depende de `backend` (forma corta → `service_started`).
 - Los tres tienen `restart: unless-stopped`. `name: cuep-programa-10` prefija red (`cuep-programa-10_default`) y volumen (`cuep-programa-10_cuep_db_data`) para no mezclarse con otros proyectos.
 
@@ -95,14 +95,14 @@ curl http://localhost:8011/docs   # navegador: http://localhost:3011
 Procedimiento reversible:
 
 ```bash
-mv /media/darkseid/DATA/Repos/cuep/backend/.venv /tmp/venv-cuep-prueba10
-mv /media/darkseid/DATA/Repos/cuep/frontend/node_modules /tmp/node_modules-cuep-prueba10
-cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
+mv <cuep>/backend/.venv /tmp/venv-cuep-prueba10
+mv <cuep>/frontend/node_modules /tmp/node_modules-cuep-prueba10
+cd programs/program-10/variante-cuep
 docker compose up --build
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/docs   # 200
 # abrir http://localhost:2014
-mv /tmp/venv-cuep-prueba10 /media/darkseid/DATA/Repos/cuep/backend/.venv
-mv /tmp/node_modules-cuep-prueba10 /media/darkseid/DATA/Repos/cuep/frontend/node_modules
+mv /tmp/venv-cuep-prueba10 <cuep>/backend/.venv
+mv /tmp/node_modules-cuep-prueba10 <cuep>/frontend/node_modules
 ```
 
 Interpretación: `pip` puso las librerías en `/usr/local/lib/python3.12/site-packages` de la imagen; `npm ci` puso los paquetes en `/app/node_modules` y `next build` generó `/app/.next`. Si levanta sin dependencias en el host, queda demostrado que Docker empaqueta las dependencias. ** Esta prueba NO se ejecutó en este entorno** por el daemon sin permisos: está documentada como prueba recomendada y reproducible.
@@ -144,7 +144,7 @@ Eso confirma: las rutas absolutas de los Dockerfiles se aceptan, los defaults de
 
 Desde `programs/program-10`:
 
-1. `cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10`
+1. `cd programs/program-10/variante-cuep`
 2. `docker compose config --quiet` → código 0, sin mensajes.
 3. `docker compose up --build` → en el build aparecen `pip install --no-cache-dir -r requirements.txt` y `npm ci` + `npm run build`: ahí se empaquetan las dependencias. Al terminar: red, volumen `cuep_db_data`, `db` como `Healthy`, `backend` y `frontend` iniciados.
 4. `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/docs` → `200` (Swagger UI de FastAPI).

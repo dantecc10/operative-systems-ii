@@ -97,7 +97,7 @@ La consigna pedía, literalmente en sus puntos clave:
 | Daemon | `docker info` → `permission denied while trying to connect to the docker API at unix:///var/run/docker.sock` |
 | Puertos ocupados | `3000` y `5432` escuchando en el host; además se observó `2014` ocupado al redactar |
 | Defaults elegidos | `FRONT_PORT=2014`, `BACK_PORT=2013`, `DB_PORT=5434` (todos configurables) |
-| Contextos | `/media/darkseid/DATA/Repos/cuep/backend` y `.../cuep/frontend` (repos hermanos, solo lectura) |
+| Contextos | `<cuep>/backend` y `.../cuep/frontend` (repos hermanos, solo lectura) |
 | Dockerfiles | Viven en `operative-systems-ii/programs/program-10`, se referencian por ruta absoluta |
 | Permisos de escritura | Solo `programs/program-10/**` y `reports/programa-10/**`; sin commits y sin tocar README/PENDIENTES generales |
 
@@ -412,8 +412,8 @@ arranque de PostgreSQL. Mientras no pase, el estado del servicio es
 
 ```yaml
 build:
-  context: /media/darkseid/DATA/Repos/cuep/backend
-  dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/backend.Dockerfile
+  context: ${CUEP_BACKEND_DIR:-<cuep>/backend}
+  dockerfile: ${CUEP_PROGRAM_DIR:-<programa>/variante-cuep}/backend.Dockerfile
 ```
 
 - `context` es el directorio que se envía al daemon para el build. Apunta al
@@ -432,7 +432,7 @@ build:
 
 ```yaml
 env_file:
-  - /media/darkseid/DATA/Repos/cuep/backend/.env.example
+  - <cuep>/backend/.env.example
 environment:
   DATABASE_URL: postgresql+asyncpg://cuep:cuep_demo_password@db:5432/cuep
   PUBLIC_APP_URL: http://localhost:${FRONT_PORT:-2014}
@@ -578,7 +578,7 @@ curl http://localhost:8011/docs
 
 Ejecuta estos pasos **en este orden** desde `programs/program-10`:
 
-1. **Ubicarse y validar la sintaxis.** `cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10` y `docker compose config --quiet`. Debe terminar con código 0 y sin mensajes.
+1. **Ubicarse y validar la sintaxis.** `cd programs/program-10/variante-cuep` y `docker compose config --quiet`. Debe terminar con código 0 y sin mensajes.
 2. **Construir y levantar.** `docker compose up --build`. Observe en el build `RUN pip install --no-cache-dir -r requirements.txt` (backend) y `RUN npm ci` + `npm run build` (frontend): ahí se empaquetan las dependencias. Al terminar deben aparecer la red, el volumen `cuep_db_data`, `db` como `Healthy` y los contenedores `backend` y `frontend` iniciados.
 3. **Verificar el API.** `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/docs` → `200`. Esto confirma que Uvicorn levantó dentro del contenedor con FastAPI instalado en la imagen.
 4. **Verificar el front.** Abrir `http://localhost:2014`: debe cargar la portada del CUEP con el bundle compilado por `next build`. Las peticiones al API apuntan a `http://localhost:2013/api/v1`.
@@ -595,17 +595,17 @@ Objetivo: verificar empaquetado, no solo funcionamiento.
 
 ```bash
 # Apartar (sin borrar definitivamente) las dependencias del host
-mv /media/darkseid/DATA/Repos/cuep/backend/.venv /tmp/venv-cuep-prueba10
-mv /media/darkseid/DATA/Repos/cuep/frontend/node_modules /tmp/node_modules-cuep-prueba10
+mv <cuep>/backend/.venv /tmp/venv-cuep-prueba10
+mv <cuep>/frontend/node_modules /tmp/node_modules-cuep-prueba10
 
-cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
+cd programs/program-10/variante-cuep
 docker compose up --build
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:2013/docs
 # abrir http://localhost:2014
 
 # Restaurar
-mv /tmp/venv-cuep-prueba10 /media/darkseid/DATA/Repos/cuep/backend/.venv
-mv /tmp/node_modules-cuep-prueba10 /media/darkseid/DATA/Repos/cuep/frontend/node_modules
+mv /tmp/venv-cuep-prueba10 <cuep>/backend/.venv
+mv /tmp/node_modules-cuep-prueba10 <cuep>/frontend/node_modules
 ```
 
 Interpretación: con el `.venv` y el `node_modules` fuera del host, el build
@@ -642,8 +642,8 @@ name: cuep-programa-10
 services:
   backend:
     build:
-      context: /media/darkseid/DATA/Repos/cuep/backend
-      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/backend.Dockerfile
+      context: ${CUEP_BACKEND_DIR:-<cuep>/backend}
+      dockerfile: ${CUEP_PROGRAM_DIR:-<programa>/variante-cuep}/backend.Dockerfile
     depends_on:
       db: {condition: service_healthy, required: true}
     ports:
@@ -666,8 +666,8 @@ services:
       - {type: volume, source: cuep_db_data, target: /var/lib/postgresql/data}
   frontend:
     build:
-      context: /media/darkseid/DATA/Repos/cuep/frontend
-      dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/frontend.Dockerfile
+      context: ${CUEP_FRONTEND_DIR:-<cuep>/frontend}
+      dockerfile: ${CUEP_PROGRAM_DIR:-<programa>/variante-cuep}/frontend.Dockerfile
       args: {API_URL: http://localhost:2013/api/v1}
     ports:
       - {target: 2014, published: "2014", protocol: tcp}
@@ -762,7 +762,7 @@ Ejemplo de sobrescritura: `FRONT_PORT=3011 BACK_PORT=8011 DB_PORT=5434 docker co
 Para desplegar en orden, sigue el guion numerado de la sección **11.1**.
 
 ```bash
-cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
+cd programs/program-10/variante-cuep
 docker compose config --quiet
 docker compose up --build
 curl http://localhost:2013/docs
@@ -1046,7 +1046,7 @@ pegar tal cual.
 | Puertos 2013 (API), 2014 (web) y 5434 (base) libres | `ss -ltn \| grep -E ':(2013\|2014\|5434)'` |
 
 ```bash
-cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
+cd programs/program-10/variante-cuep
 docker compose config --quiet && echo "compose valido"
 ```
 
@@ -1306,7 +1306,7 @@ con la variable de entorno coherente para que se regenere el valor.
 ### 18.10. Cheat sheet
 
 ```bash
-cd /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10
+cd programs/program-10/variante-cuep
 
 docker compose config --quiet      # validar
 docker compose build                # construir

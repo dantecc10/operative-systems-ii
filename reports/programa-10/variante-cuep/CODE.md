@@ -150,11 +150,11 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   30 | 
   31 |   backend:
   32 |     build:
-  33 |       context: /media/darkseid/DATA/Repos/cuep/backend
-  34 |       dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/variante-cuep/backend.Dockerfile
+  33 |       context: ${CUEP_BACKEND_DIR:-/media/darkseid/DATA/Repos/cuep/backend}
+  34 |       dockerfile: ${CUEP_PROGRAM_DIR:-/media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/variante-cuep}/backend.Dockerfile
   35 |     # Sólo valores DEMO del propio .env.example del proyecto; sin secretos reales.
   36 |     env_file:
-  37 |       - /media/darkseid/DATA/Repos/cuep/backend/.env.example
+  37 |       - ${CUEP_BACKEND_DIR:-/media/darkseid/DATA/Repos/cuep/backend}/.env.example
   38 |     environment:
   39 |       ENVIRONMENT: development
   40 |       # `environment` gana a `env_file`: apunta al servicio db, no a localhost.
@@ -187,8 +187,8 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   67 | 
   68 |   frontend:
   69 |     build:
-  70 |       context: /media/darkseid/DATA/Repos/cuep/frontend
-  71 |       dockerfile: /media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/variante-cuep/frontend.Dockerfile
+  70 |       context: ${CUEP_FRONTEND_DIR:-/media/darkseid/DATA/Repos/cuep/frontend}
+  71 |       dockerfile: ${CUEP_PROGRAM_DIR:-/media/darkseid/DATA/Repos/operative-systems-ii/programs/program-10/variante-cuep}/frontend.Dockerfile
   72 |       args:
   73 |         API_URL: http://localhost:${BACK_PORT:-2013}/api/v1
   74 |     ports:
@@ -630,7 +630,7 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
   15 | ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
   16 | APP_DIR="$ROOT_DIR/programs/program-10/variante-cuep"
   17 | DEV_ENV="$APP_DIR/.env.dev-import"
-  18 | CUEP_BACKEND="${CUEP_BACKEND:-/media/darkseid/DATA/Repos/cuep/backend}"
+  18 | CUEP_BACKEND="${CUEP_BACKEND:-../../../cuep/backend}"
   19 | BACK_PORT="${BACK_PORT:-2013}"
   20 | DB_PORT="${DB_PORT:-5434}"
   21 | DB_PASSWORD="${DB_PASSWORD:-cuep_demo_password}"
@@ -734,13 +734,13 @@ Convención de los bloques: copia exacta de cada archivo, numerada con anchura
 
 **`build:`** (backend y frontend) — Indica que la imagen se construye desde un Dockerfile y un contexto. Acepta tres sub-claves: `context`, `dockerfile` y `args`. Es la sección que conecta este programa con los repositorios CUEP.
 
-**`context:`** — Ruta al directorio que Docker envía al daemon como contexto de build: `/media/darkseid/DATA/Repos/cuep/backend` y `/media/darkseid/DATA/Repos/cuep/frontend`. Desde ahí se copian `requirements.txt`/`package.json`, el código y el resto de archivos permitidos por los `COPY` de los Dockerfiles.
+**`context:`** — Ruta al directorio que Docker envía al daemon como contexto de build: `<cuep>/backend` y `<cuep>/frontend`. Desde ahí se copian `requirements.txt`/`package.json`, el código y el resto de archivos permitidos por los `COPY` de los Dockerfiles.
 
 **`dockerfile:`** — Ruta al Dockerfile. Se da como **ruta absoluta** a `operative-systems-ii/programs/program-10/backend.Dockerfile` y `frontend.Dockerfile` porque los Dockerfiles viven en este repo y no dentro de los contextos CUEP. `docker compose config` resuelve y valida estas rutas sin necesidad de daemon.
 
 **`args:`** — Variables de construcción. `API_URL: http://localhost:${BACK_PORT:-2013}/api/v1` se envía al `ARG API_URL` del frontend; Compose interpola antes el valor de `BACK_PORT`, de modo que cambiar el puerto publicado también cambia la URL incrustada en el bundle.
 
-**`env_file:`** (backend) — Carga las variables del archivo `/media/darkseid/DATA/Repos/cuep/backend/.env.example` (valores de ejemplo: JWT, SMTP, R2, URLs, worker). Es un archivo de plantilla sin secretos reales. Aporta la configuración por defecto sin escribir secretos en el Dockerfile ni en el historial de la imagen.
+**`env_file:`** (backend) — Carga las variables del archivo `<cuep>/backend/.env.example` (valores de ejemplo: JWT, SMTP, R2, URLs, worker). Es un archivo de plantilla sin secretos reales. Aporta la configuración por defecto sin escribir secretos en el Dockerfile ni en el historial de la imagen.
 
 **`environment:`** (backend) — Variables explícitas del contenedor. Tienen prioridad sobre `env_file`, por lo que `DATABASE_URL` apunta a `db:5432` y no al `localhost:5432` de la plantilla. Además ajusta `PUBLIC_APP_URL` y `CORS_ORIGINS` al puerto front configurado, `CUEP_API_URL` al puerto back, activa `EMAIL_DEV_MODE` y sustituye `JWT_SECRET`/`WORKER_API_KEY` por valores de demostración.
 
